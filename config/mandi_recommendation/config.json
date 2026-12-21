@@ -1,0 +1,24 @@
+{
+  "engine_name": "AgriPrice Sentinel Best Mandi Recommendation Engine",
+  "version": "1.0.0",
+  "thresholds": {
+    "max_stale_days": 14,
+    "min_eligible_mandis": 2,
+    "top_k": 5,
+    "min_valid_price": 10.0,
+    "default_other_costs_per_quintal": 0.0,
+    "max_reasonable_transport_cost_per_quintal": 5000.0
+  },
+  "rationale": {
+    "net_price_calculation": "Net Realization = Modal Price - Transport Cost/q - Other User Costs/q. Comparing raw modal price alone is misleading because higher nominal prices in distant markets can be entirely offset by transit expenses.",
+    "transport_cost_requirement": "Transport cost is never assumed to be zero unless explicitly specified by the farmer or when evaluating the farmer's local reference mandi. For external mandis without user-supplied transport cost or distance, the market is excluded to avoid false arbitrage recommendations.",
+    "coordinate_and_distance_limitation": "Geographic coordinates (latitude, longitude) and distance matrices do not exist in the official Agmarknet historical dataset. Distances and coordinates are never fabricated. Distance is reported as None/Unspecified unless provided directly by the user.",
+    "arrival_volume_limitation": "Arrival volume / quantity traded is not consistently available in the feature pipeline; arrival date is a temporal timestamp, not a volume metric. Consequently, supply-pressure scoring is deliberately not implemented to avoid fabricating market liquidity indicators.",
+    "forecast_separation": "Probabilistic forecasts (30-day P10/P50/P90) and price-direction probabilities are presented alongside current net realizations as forward-looking context, but they are strictly isolated from the current-price ranking metric."
+  },
+  "disclaimers": {
+    "trade_execution": "Rankings are based on official APMC modal price records and estimated transit friction. AgriPrice Sentinel cannot guarantee trade execution at recorded modal prices due to lot-specific quality variations, Fair Average Quality (FAQ) grading, weighing charges, commission rules, and intraday market fluctuations.",
+    "transport_estimation": "Transit costs depend on vehicle type, road infrastructure, return cargo viability, and fuel rates. Farmers must verify quotes with local transporters before dispatching produce.",
+    "forecast_uncertainty": "Forecast figures are statistical model outputs subject to uncertainty intervals (P10–P90) and should not be interpreted as financial guarantees."
+  }
+}

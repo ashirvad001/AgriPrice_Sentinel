@@ -141,10 +141,22 @@ def get_settings() -> Settings:
 
 
 def _format_settings_error(exc: ValidationError) -> str:
+    """Return a concise, security‑aware error message for Settings validation failures.
+
+    Prioritises clear messages for SECRET_KEY issues without exposing the secret value.
+    """
     for error in exc.errors():
         message = error.get("msg", "")
         location = str(error.get("loc", ()))
-        if "SECRET_KEY" in location or "SECRET_KEY" in message:
+        # Missing or empty SECRET_KEY
+        if "environment variable is not set" in message:
+            return "SECRET_KEY environment variable is not set"
+        if "environment variable is empty" in message:
+            return "SECRET_KEY environment variable is empty"
+        # Length validation failure
+        if "must be at least 32 characters" in message:
             return message
-
+        # Fallback for any SECRET_KEY related error
+        if "SECRET_KEY" in location:
+            return "SECRET_KEY environment variable is not set"
     return "FATAL: Application settings are invalid. Check required environment variables."

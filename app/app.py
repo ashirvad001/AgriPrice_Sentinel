@@ -115,6 +115,7 @@ except ImportError:
     logger.warning("prometheus-fastapi-instrumentator not installed - /metrics disabled")
 
 from app.api.routes_ws import router as ws_router
+from app.api.routes_mandi import router as mandi_router
 
 app.include_router(auth_router)
 app.include_router(forecast_router)
@@ -123,6 +124,7 @@ app.include_router(alerts_router)
 app.include_router(whatsapp_router)
 app.include_router(shap_router)
 app.include_router(ws_router)
+app.include_router(mandi_router)
 
 
 @app.get("/", tags=["Health"], summary="API health check")

@@ -1,0 +1,31 @@
+{
+  "engine_name": "AgriPrice Sentinel Risk-Aware Decision Engine",
+  "version": "1.0.0",
+  "primary_horizon": "30d",
+  "secondary_horizons": ["60d", "90d"],
+  "thresholds": {
+    "min_hold_gain_pct": 5.0,
+    "strong_hold_gain_pct": 10.0,
+    "min_sell_loss_pct": 5.0,
+    "strong_sell_loss_pct": 10.0,
+    "min_direction_prob": 0.38,
+    "strong_direction_prob": 0.50,
+    "max_downside_tolerance_pct": 10.0,
+    "max_normalized_width": 0.85,
+    "signal_conflict_prob_threshold": 0.40,
+    "max_stale_days": 14,
+    "default_storage_cost_monthly_pct": 0.0
+  },
+  "rationale": {
+    "min_hold_gain_pct": "A minimum expected gain of 5.0% is required to exceed typical mandi transaction, cess, and local transport friction (3-5%).",
+    "min_sell_loss_pct": "An expected decline greater than 5.0% justifies immediate liquidation before further price deterioration.",
+    "max_normalized_width": "When the forecast interval width (P90-P10) exceeds 85% of P50, forecast uncertainty is disproportionately high, requiring a conservative WAIT recommendation.",
+    "signal_conflict_prob_threshold": "If regression projects price appreciation but the direction classifier assigns >40% probability to decrease, signals conflict and trigger a defensive WAIT.",
+    "max_stale_days": "Price data older than 14 days is considered stale in dynamic agricultural markets.",
+    "storage_costs": "Transaction and storage costs are strictly assumed to be 0 unless supplied as explicit inputs by the user."
+  },
+  "disclaimers": {
+    "msp_disclaimer": "Minimum Support Price (MSP) is a benchmark procurement rate set by the Government of India. Open mandi buyers are not legally mandated to purchase at MSP; actual realization depends on local procurement centers, APMC operations, and Fair Average Quality (FAQ) norms.",
+    "economic_backtest_disclaimer": "Recommendation outcomes are historical validation diagnostics. Actual financial performance depends on physical storage losses, local grading, market access, and execution timing."
+  }
+}

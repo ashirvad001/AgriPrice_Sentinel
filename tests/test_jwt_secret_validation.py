@@ -38,7 +38,10 @@ def _import_app_with_env(**overrides):
     env = {**_BASE_ENV, **overrides}
     with patch.dict(os.environ, env, clear=True):
         _clear_app_modules()
-        return importlib.import_module("app.app")
+        from app.config import Settings
+
+        with patch.dict(Settings.model_config, {"env_file": None}):
+            return importlib.import_module("app.app")
 
 
 class TestSecretKeyValidation:
