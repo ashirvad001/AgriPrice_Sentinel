@@ -1,6 +1,8 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useMarketTime, usePriceHistory } from "@/lib/api";
+import { MarketStatus } from "../MarketStatus";
 import { CROPS, STATES, getDistricts, getMandis } from "@/lib/crops";
 
 export default function DashboardPreview() {
@@ -12,16 +14,12 @@ export default function DashboardPreview() {
   const districts = state ? getDistricts(state) : [];
   const mandis = district ? getMandis(state, district) : [];
 
-  // Regional comparison data
-  const regions = [
-    { name: "Delhi", price: 2480, change: 5.2 },
-    { name: "Punjab", price: 2350, change: 3.1 },
-    { name: "UP", price: 2200, change: -1.4 },
-    { name: "MP", price: 2150, change: 2.8 },
-    { name: "Rajasthan", price: 2100, change: -0.6 },
-    { name: "Haryana", price: 2300, change: 4.0 },
-  ];
-  const maxPrice = Math.max(...regions.map(r => r.price));
+  const history = usePriceHistory(crop, mandi, 90);
+  const { historyIsStale } = useMarketTime();
+  const rows = history.isError ? [] : history.data?.prices.flatMap(p =>
+    p.modal_price == null ? [] : [{ name: p.date, price: p.modal_price }]
+  ).slice(-6) ?? [];
+  const maxPrice = Math.max(1, ...rows.map(r => r.price));
 
   return (
     <section id="dashboard-preview" className="py-20 md:py-28 bg-gradient-to-b from-white to-green-50 dark:from-slate-950 dark:to-slate-900 transition-colors duration-300">
@@ -77,12 +75,16 @@ export default function DashboardPreview() {
             </div>
           </div>
 
-          {/* Regional comparison chart */}
+          {/* Compare reports from the selected market */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-green-100 dark:border-slate-800 shadow-lg p-6">
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1">📊 Regional Price Comparison</h3>
-            <p className="text-xs text-gray-500 dark:text-slate-500 mb-5">Wheat prices across major states (₹/qtl)</p>
+            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1">📊 Recent Price Comparison</h3>
+            <p className="text-xs text-gray-500 dark:text-slate-500 mb-5">{crop && mandi ? `${crop} at ${mandi} (₹/qtl)` : "Select a crop and mandi to compare recent prices."}</p>
             <div className="space-y-3">
-              {regions.map((r, i) => (
+              {crop && mandi && <MarketStatus query={history} action="Price history"
+                empty={rows.length ? undefined : "No historical data for this market."}
+                stale={rows.length && historyIsStale(rows[rows.length - 1].name)
+                  ? "Stale market data" : undefined} />}
+              {rows.map((r, i) => (
                 <div key={i} className="flex items-center gap-3">
                   <span className="w-20 text-sm font-medium text-gray-700 dark:text-slate-300 shrink-0">{r.name}</span>
                   <div className="flex-1 h-8 bg-gray-100 dark:bg-slate-800 rounded-lg overflow-hidden relative">
@@ -92,9 +94,7 @@ export default function DashboardPreview() {
                     />
                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs font-semibold text-gray-700 dark:text-slate-300">₹{r.price.toLocaleString()}</span>
                   </div>
-                  <span className={`text-xs font-semibold w-12 text-right ${r.change >= 0 ? "text-green-600" : "text-red-500"}`}>
-                    {r.change >= 0 ? "↑" : "↓"}{Math.abs(r.change)}%
-                  </span>
+
                 </div>
               ))}
             </div>

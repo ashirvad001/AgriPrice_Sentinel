@@ -2,9 +2,9 @@
 import { Database, Brain, LineChart } from "lucide-react";
 
 const steps = [
-  { icon: Database, num: "01", title: "Collect Data", desc: "We pull daily price records from 40+ mandis and weather stations across India.", color: "from-green-500 to-emerald-500" },
-  { icon: Brain, num: "02", title: "Analyze with AI", desc: "Our BiLSTM + Attention models analyze 48 engineered features to find hidden patterns.", color: "from-emerald-500 to-teal-500" },
-  { icon: LineChart, num: "03", title: "Deliver Insights", desc: "Get forecasts up to 90 days ahead with confidence intervals, SHAP explanations, and alerts.", color: "from-teal-500 to-green-600" },
+  { icon: Database, num: "01", title: "Collect Data", desc: "Choose a crop and a mandi to look up reported prices.", color: "from-green-500 to-emerald-500" },
+  { icon: Brain, num: "02", title: "Analyze with AI", desc: "Check whether the model can produce a forecast for your market and time period.", color: "from-emerald-500 to-teal-500" },
+  { icon: LineChart, num: "03", title: "Deliver Insights", desc: "Review available estimates, crop-level explanations and price thresholds.", color: "from-teal-500 to-green-600" },
 ];
 
 export default function HowItWorks() {

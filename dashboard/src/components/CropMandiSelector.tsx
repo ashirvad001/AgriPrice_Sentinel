@@ -4,7 +4,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown } from "lucide-react";
-import { CROPS, STATES, getDistricts, getMandis, type CropInfo } from "@/lib/crops";
+import { CROPS, STATES, getDistricts, getMandis } from "@/lib/crops";
 
 interface CropMandiSelectorProps {
   currentCrop: string;

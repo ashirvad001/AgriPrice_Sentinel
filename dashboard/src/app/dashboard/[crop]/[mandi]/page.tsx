@@ -1,62 +1,61 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import { useParams } from "next/navigation";
+import { MarketStatus } from "@/components/MarketStatus";
 import TopBar from "@/components/TopBar";
 import dynamic from "next/dynamic";
 const ForecastChart = dynamic(() => import("@/components/ForecastChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 const ShapChart = dynamic(() => import("@/components/ShapChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 import AlertForm from "@/components/AlertForm";
-import { useForecast, usePriceHistory, useShapFeatures } from "@/lib/api";
+import { useForecast, useMarketTime, usePriceHistory, useShapFeatures } from "@/lib/api";
 import { CROPS } from "@/lib/crops";
 import { useAuth } from "@/lib/auth-context";
 
+function decodeSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 export default function DashboardPage() {
   const params = useParams();
-  const rawCrop = params.crop as string;
-  const rawMandi = params.mandi as string;
+  const rawCrop = decodeSegment(params.crop as string);
   const { user, isLoggedIn } = useAuth();
   
   // Format casing nicely
-  const cropStr = decodeURIComponent(rawCrop).charAt(0).toUpperCase() + decodeURIComponent(rawCrop).slice(1);
-  const mandiStr = decodeURIComponent(rawMandi);
+  const cropStr = rawCrop.charAt(0).toUpperCase() + rawCrop.slice(1);
+  const mandiStr = decodeSegment(params.mandi as string);
   
   const [horizon, setHorizon] = useState(30);
-  const [switching, setSwitching] = useState(false);
-
-  const { data: forecast, isLoading: isForecastLoading, isFetching: isForecastFetching } = useForecast(cropStr, mandiStr, horizon);
-  const { data: history, isLoading: isHistoryLoading } = usePriceHistory(cropStr, mandiStr, 365);
-  const { data: shap, isLoading: isShapLoading } = useShapFeatures(cropStr);
+  const prediction = useForecast(cropStr, mandiStr, horizon);
+  const prices = usePriceHistory(cropStr, mandiStr);
+  const explanation = useShapFeatures(cropStr);
+  const forecast = prediction.isError ? undefined : prediction.data;
+  const history = prices.isError ? undefined : prices.data;
+  const latest = history?.prices.findLast(p => p.modal_price != null);
+  const { now, historyIsStale, forecastIsStale } = useMarketTime();
+  const staleHistory = latest && historyIsStale(latest.date);
+  const staleForecast = forecast && forecastIsStale(forecast.generated_at);
+  const switching = prediction.isLoading;
+  const chartLoading = !forecast && !latest && (switching || prices.isLoading);
 
   const cropInfo = CROPS.find((c) => c.name.toLowerCase() === cropStr.toLowerCase()) || {
     name: cropStr,
     emoji: "🌾",
-    msp: 2000,
     season: "both" as const,
     sowingMonth: 0,
     harvestMonth: 0,
   };
 
-  // Track horizon switching animation
-  useEffect(() => {
-    if (!isForecastFetching) {
-      const t = setTimeout(() => setSwitching(false), 300);
-      return () => clearTimeout(t);
-    }
-  }, [isForecastFetching]);
-
-  const handleHorizonChange = useCallback((newHorizon: number) => {
-    if (newHorizon === horizon) return;
-    setSwitching(true);
-    setHorizon(newHorizon);
-  }, [horizon]);
-
-  const chartLoading = isForecastLoading || isHistoryLoading || switching;
-
   // Stats derived from forecast
   const avgPrice = forecast?.avg_predicted_price;
-  const recommendation = forecast?.recommendation ?? null;
-  const recommendationReason = forecast?.recommendation_reason ?? null;
+  // This endpoint compares the forecast with MSP and defaults to HOLD when MSP is absent.
+  const recommendation = latest && forecast?.msp && !staleForecast && !staleHistory
+    ? forecast.recommendation : null;
+  const recommendationReason = recommendation ? forecast?.recommendation_reason : null;
 
   // Dynamic greeting (TASK 14)
   const greeting = user?.full_name
@@ -67,10 +66,13 @@ export default function DashboardPage() {
 
   return (
     <div className="dark min-h-screen bg-slate-950 text-slate-100 pb-20">
-      <TopBar 
+      <TopBar
+        key={JSON.stringify([cropStr, mandiStr])}
+        msp={forecast?.msp}
         crop={cropInfo}
         mandi={mandiStr}
-        currentPrice={forecast?.current_price ?? (history?.prices?.[history.prices.length - 1]?.modal_price || null)}
+        now={now}
+        currentPrice={latest?.modal_price ?? null}
         recommendation={recommendation}
         generatedAt={forecast?.generated_at ?? null}
       />
@@ -89,8 +91,8 @@ export default function DashboardPage() {
                 return (
                   <button
                     key={d}
-                    onClick={() => handleHorizonChange(d)}
-                    disabled={switching}
+                    onClick={() => setHorizon(d)}
+                    aria-pressed={isActive}
                     className={`
                       relative px-4 sm:px-5 py-2 rounded-lg text-sm font-semibold transition-all duration-200
                       ${isActive
@@ -109,6 +111,13 @@ export default function DashboardPage() {
               })}
             </div>
           </div>
+
+          <MarketStatus query={prediction} action="Forecast"
+            stale={staleForecast ? "Stale forecast. Selling advice is hidden until the model refreshes." : undefined} />
+          <MarketStatus query={prices} action="Price history"
+            empty={!latest ? "No historical data for this market." : undefined}
+            stale={staleHistory ? "Stale market data. Selling advice is hidden." : undefined} />
+          {latest && <p className="text-xs text-slate-400">Latest reported price on {latest.date}</p>}
 
           {/* Stats chips row */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -150,15 +159,17 @@ export default function DashboardPage() {
         {/* Charts Row — stacks on mobile (TASK 15) */}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6">
           <div className="xl:col-span-2">
-            <ForecastChart 
+            {(forecast || latest || chartLoading) && <ForecastChart
                forecast={forecast}
                history={history}
                crop={cropInfo}
                isLoading={chartLoading}
-            />
+            />}
           </div>
           <div className="xl:col-span-1">
-            <ShapChart features={shap} isLoading={isShapLoading} />
+            {explanation.isError
+              ? <MarketStatus query={explanation} action="Explanation" />
+              : <ShapChart features={explanation.data} isLoading={explanation.isLoading} />}
           </div>
         </div>
         

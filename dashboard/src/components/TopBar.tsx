@@ -1,7 +1,6 @@
 // src/components/TopBar.tsx — Dashboard header with crop/mandi selector, freshness, and recommendation
 "use client";
 
-import { useMemo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { CropInfo } from "@/lib/crops";
 import { usePriceStream } from "@/lib/useWebSocket";
@@ -12,13 +11,14 @@ interface TopBarProps {
   crop: CropInfo;
   mandi: string;
   currentPrice: number | null;
+  now: number;
   recommendation: string | null;
   generatedAt?: string | null;
+  msp?: number | null;
 }
 
 /* ── Freshness helpers ─────────────────────────────────────────────────────── */
-function getTimeAgo(timestamp: string): string {
-  const diff = Date.now() - new Date(timestamp).getTime();
+function getTimeAgo(diff: number): string {
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return "Just now";
   if (mins < 60) return `${mins}m ago`;
@@ -28,28 +28,25 @@ function getTimeAgo(timestamp: string): string {
   return `${days}d ago`;
 }
 
-function getFreshnessColor(timestamp: string) {
-  const hoursDiff = (Date.now() - new Date(timestamp).getTime()) / 3600000;
+function getFreshnessColor(age: number) {
+  const hoursDiff = age / 3600000;
   if (hoursDiff < 1) return { dot: "bg-emerald-500", text: "text-emerald-400" };
   if (hoursDiff < 6) return { dot: "bg-yellow-400", text: "text-yellow-400" };
   return { dot: "bg-red-500", text: "text-red-400" };
 }
 
 /* ── Component ─────────────────────────────────────────────────────────────── */
-export default function TopBar({ crop, mandi, currentPrice: initialPrice, recommendation: initialRec, generatedAt }: TopBarProps) {
-  const { latestPrice, changePct, recommendation: wsRec, isConnected } = usePriceStream(crop.name, mandi);
+export default function TopBar({ crop, mandi, currentPrice: initialPrice, recommendation: displayRec, generatedAt, msp, now }: TopBarProps) {
+  const { latestPrice, changePct, timestamp, isConnected } = usePriceStream(crop.name, mandi);
   
   const displayPrice = latestPrice ?? initialPrice;
-  const displayRec = (wsRec && wsRec !== "HOLD") ? wsRec : (initialRec ?? "HOLD");
   const isSell = displayRec === "SELL";
   const recColor = isSell
     ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
     : "bg-amber-500/20 text-amber-400 border-amber-500/30";
 
-  const freshness = useMemo(() => {
-    if (!generatedAt) return null;
-    return { timeAgo: getTimeAgo(generatedAt), ...getFreshnessColor(generatedAt) };
-  }, [generatedAt]);
+  const age = generatedAt ? now - Date.parse(generatedAt) : null;
+  const freshness = age == null ? null : { timeAgo: getTimeAgo(age), ...getFreshnessColor(age) };
 
   return (
     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 sm:p-6 bg-slate-900 border-b border-slate-800 sticky top-0 z-40">
@@ -68,8 +65,7 @@ export default function TopBar({ crop, mandi, currentPrice: initialPrice, recomm
           <div className="flex flex-wrap items-center gap-2">
             {/* Live Price with freshness dot */}
             <Badge variant="outline" className={`bg-slate-800 border-slate-700 font-medium px-2.5 py-1 ${changePct > 0 ? 'text-emerald-400 border-emerald-500/30' : changePct < 0 ? 'text-red-400 border-red-500/30' : 'text-slate-300'}`}>
-              {freshness && <span className={`w-2 h-2 rounded-full ${freshness.dot} mr-1.5 shrink-0 inline-block`} />}
-              Live Price:
+              Latest price:
               <span className="text-white ml-1 font-semibold inline-flex items-center">
                 {displayPrice ? `₹${displayPrice.toFixed(0)}` : "N/A"}
                 {changePct > 0 && <ArrowUpIcon className="w-3 h-3 ml-1 text-emerald-400" />}
@@ -80,13 +76,15 @@ export default function TopBar({ crop, mandi, currentPrice: initialPrice, recomm
 
             {freshness && (
               <span className={`flex items-center gap-1 text-[11px] font-medium ${freshness.text}`}>
-                <Clock className="w-3 h-3" /> {freshness.timeAgo}
+                <span className={`w-2 h-2 rounded-full ${freshness.dot} inline-block`} />
+                <Clock className="w-3 h-3" /> Forecast generated {freshness.timeAgo}
               </span>
             )}
 
-            <Badge variant="outline" className="bg-slate-800 text-amber-400 border-amber-500/30 font-medium px-2.5 py-1">
-              MSP: ₹{crop.msp}
-            </Badge>
+            {timestamp && <span className="text-xs text-slate-400">Stream updated {new Date(timestamp).toLocaleString("en-IN")}</span>}
+            {msp != null && <Badge variant="outline" className="bg-slate-800 text-amber-400 border-amber-500/30 font-medium px-2.5 py-1">
+              MSP ₹{msp}
+            </Badge>}
           </div>
         </div>
       </div>

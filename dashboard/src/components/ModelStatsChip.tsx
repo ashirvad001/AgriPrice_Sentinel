@@ -11,19 +11,20 @@ interface ModelStatsChipProps {
 }
 
 export default function ModelStatsChip({
-  rmse = 87,
+  rmse,
   mae,
   mape,
-  accuracy = 73,
+  accuracy,
 }: ModelStatsChipProps) {
+  if (rmse == null && mae == null && mape == null && accuracy == null) return null;
   return (
     <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/50 text-[11px] font-medium text-slate-400">
       <span className="flex items-center gap-1 text-slate-300">
         <Brain className="w-3.5 h-3.5 text-emerald-500" />
-        BiLSTM+Attention
+        Model metrics
       </span>
       <span className="w-px h-3 bg-slate-700" />
-      <span>RMSE <span className="text-white font-semibold">₹{rmse}</span></span>
+      {rmse != null && <span>RMSE <span className="text-white font-semibold">₹{rmse}</span></span>}
       {mae != null && (
         <>
           <span className="w-px h-3 bg-slate-700" />
@@ -37,7 +38,7 @@ export default function ModelStatsChip({
         </>
       )}
       <span className="w-px h-3 bg-slate-700" />
-      <span className="text-emerald-400">{accuracy}% directional accuracy</span>
+      {accuracy != null && <span className="text-emerald-400">{accuracy}% directional accuracy</span>}
     </div>
   );
 }

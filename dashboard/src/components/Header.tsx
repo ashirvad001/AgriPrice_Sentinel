@@ -1,5 +1,6 @@
 // src/components/Header.tsx — Crop/Mandi/Horizon selectors
 "use client";
+import Image from "next/image";
 
 import { CROPS, STATES, getDistricts, getMandis, type CropInfo } from "@/lib/crops";
 import Link from "next/link";
@@ -30,7 +31,7 @@ export default function Header({
         {/* Title row */}
         <div className="flex items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-3">
-            <img src="/logo.png" alt="Logo" className="w-14 h-14 object-contain" />
+            <Image width={96} height={96} src="/logo.png" alt="Logo" className="w-14 h-14 object-contain" />
             <div>
               <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
                 AgriPrice Sentinel

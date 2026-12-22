@@ -1,10 +1,11 @@
 // src/components/SummaryCards.tsx — Four summary metric cards
 "use client";
 
-import type { ForecastResponse } from "@/lib/api";
+import type { ForecastResponse, PriceRecord } from "@/lib/api";
 
 interface SummaryCardsProps {
   data: ForecastResponse | undefined;
+  observation?: PriceRecord;
   isLoading: boolean;
 }
 
@@ -38,8 +39,8 @@ function Skeleton() {
   );
 }
 
-export default function SummaryCards({ data, isLoading }: SummaryCardsProps) {
-  if (isLoading || !data) {
+export default function SummaryCards({ data, observation, isLoading }: SummaryCardsProps) {
+  if (isLoading) {
     return (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[1, 2, 3, 4].map((i) => <Skeleton key={i} />)}
@@ -47,28 +48,26 @@ export default function SummaryCards({ data, isLoading }: SummaryCardsProps) {
     );
   }
 
+  if (!data) return null;
   const ciWidth = data.forecast.length > 0
     ? Math.round(
         data.forecast.reduce((s, f) => s + (f.upper_bound - f.lower_bound), 0) /
           data.forecast.length
       )
-    : 0;
-
-  const recColor = data.recommendation === "SELL" ? "text-emerald-400" : "text-amber-400";
-  const recIcon = data.recommendation === "SELL" ? "📈" : "⏸️";
+    : null;
 
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <Card
-        label="Current Price"
-        value={`₹${data.current_price?.toLocaleString("en-IN") ?? "—"}`}
-        sub="Today's mandi price"
+        label="Reported Price"
+        value={observation?.modal_price == null ? "—" : `₹${observation.modal_price.toLocaleString("en-IN")}`}
+        sub={observation?.date}
         icon="🏪"
         color="bg-blue-500"
       />
       <Card
         label="MSP"
-        value={`₹${data.msp?.toLocaleString("en-IN") ?? "N/A"}`}
+        value={data.msp == null ? "N/A" : `₹${data.msp.toLocaleString("en-IN")}`}
         sub="Min Support Price"
         icon="🏛️"
         color="bg-amber-500"
@@ -76,17 +75,13 @@ export default function SummaryCards({ data, isLoading }: SummaryCardsProps) {
       <Card
         label={`Forecast (${data.horizon_days}d avg)`}
         value={`₹${data.avg_predicted_price.toLocaleString("en-IN")}`}
-        sub={
-          <span className={recColor}>
-            {recIcon} {data.recommendation} — {data.recommendation_reason.slice(0, 50)}
-          </span>
-        }
+        sub={`Generated ${new Date(data.generated_at).toLocaleString("en-IN")}`}
         icon="🔮"
         color="bg-emerald-500"
       />
       <Card
         label="CI Width (avg)"
-        value={`±₹${ciWidth.toLocaleString("en-IN")}`}
+        value={ciWidth == null ? "—" : `₹${ciWidth.toLocaleString("en-IN")}`}
         sub="95% confidence interval"
         icon="📊"
         color="bg-purple-500"

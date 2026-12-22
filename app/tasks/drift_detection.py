@@ -10,8 +10,8 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy import create_engine
 
-from evidently.report import Report
-from evidently.metric_preset import DataDriftPreset
+from evidently.legacy.report import Report
+from evidently.legacy.metric_preset import DataDriftPreset
 
 from app.celery_app import app as celery_app
 from app.tasks.retrain import TARGET_CROP_MANDIS, retrain_all_models
