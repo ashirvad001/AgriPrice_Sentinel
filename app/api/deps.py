@@ -45,10 +45,10 @@ async def init_redis():
         import redis.asyncio as aioredis
         _redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await _redis_client.ping()
-        logger.info(f"Redis connected -> {settings.REDIS_URL}")
+        logger.info("Redis connected")
     except Exception as e:
         _redis_client = None
-        logger.warning(f"Redis unavailable ({e}) -> caching disabled")
+        logger.warning(f"Redis unavailable ({type(e).__name__}) -> caching disabled")
 
 
 async def close_redis():

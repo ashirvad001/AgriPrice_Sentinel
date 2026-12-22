@@ -1,20 +1,15 @@
 "use client";
-import { useState } from "react";
+import { MarketChoices, useMarketSelection } from "../CropMandiSelector";
 import { useRouter } from "next/navigation";
-import { useMarketTime, usePriceHistory } from "@/lib/api";
+import { marketLink, useMarketTime, usePriceHistory } from "@/lib/api";
 import { MarketStatus } from "../MarketStatus";
-import { CROPS, STATES, getDistricts, getMandis } from "@/lib/crops";
 
 export default function DashboardPreview() {
   const router = useRouter();
-  const [crop, setCrop] = useState("");
-  const [state, setState] = useState("");
-  const [district, setDistrict] = useState("");
-  const [mandi, setMandi] = useState("");
-  const districts = state ? getDistricts(state) : [];
-  const mandis = district ? getMandis(state, district) : [];
-
-  const history = usePriceHistory(crop, mandi, 90);
+  const { query, selected, items, select } = useMarketSelection();
+  const crop = selected?.crop ?? "";
+  const mandi = selected?.mandi ?? "";
+  const history = usePriceHistory(crop, mandi, 90, selected?.series_id, selected?.last_observation_date);
   const { historyIsStale } = useMarketTime();
   const rows = history.isError ? [] : history.data?.prices.flatMap(p =>
     p.modal_price == null ? [] : [{ name: p.date, price: p.modal_price }]
@@ -27,47 +22,19 @@ export default function DashboardPreview() {
         <div className="text-center max-w-2xl mx-auto mb-14">
           <span className="inline-block px-3 py-1 text-xs font-semibold bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 rounded-full mb-4">Dashboard</span>
           <h2 className="text-3xl sm:text-4xl font-extrabold text-gray-900 dark:text-white mb-4">Explore the Dashboard</h2>
-          <p className="text-gray-600 dark:text-slate-400 text-lg">Select a crop and mandi to jump straight into AI-powered forecasts, historical trends, and SHAP explainability.</p>
+          <p className="text-gray-600 dark:text-slate-400 text-lg">Select a reported crop and mandi to explore price history and check forecast availability.</p>
         </div>
 
         <div className="grid lg:grid-cols-2 gap-8">
           {/* Crop selector card */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-green-100 dark:border-slate-800 shadow-lg p-6 space-y-5">
             <h3 className="text-lg font-bold text-gray-900 dark:text-white">🌾 Select Crop & Market</h3>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1">Crop</label>
-                <select value={crop} onChange={e => setCrop(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm text-gray-800 dark:text-white bg-gray-50 dark:bg-slate-800 focus:ring-2 focus:ring-green-500 outline-none">
-                  <option value="">Select Crop</option>
-                  {CROPS.map(c => <option key={c.name} value={c.name}>{c.emoji} {c.name}</option>)}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1">State</label>
-                  <select value={state} onChange={e => { setState(e.target.value); setDistrict(""); setMandi(""); }} className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm text-gray-800 dark:text-white bg-gray-50 dark:bg-slate-800 focus:ring-2 focus:ring-green-500 outline-none">
-                    <option value="">Select State</option>
-                    {STATES.map(s => <option key={s}>{s}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1">District</label>
-                  <select value={district} onChange={e => { setDistrict(e.target.value); setMandi(""); }} disabled={!state} className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm text-gray-800 dark:text-white bg-gray-50 dark:bg-slate-800 focus:ring-2 focus:ring-green-500 outline-none disabled:opacity-50">
-                    <option value="">Select District</option>
-                    {districts.map(d => <option key={d}>{d}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1">Mandi</label>
-                <select value={mandi} onChange={e => setMandi(e.target.value)} disabled={!district} className="w-full px-3 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-sm text-gray-800 dark:text-white bg-gray-50 dark:bg-slate-800 focus:ring-2 focus:ring-green-500 outline-none disabled:opacity-50">
-                  <option value="">Select Mandi</option>
-                  {mandis.map(m => <option key={m}>{m}</option>)}
-                </select>
-              </div>
+            <div className="grid gap-3">
+              <MarketStatus query={query} action="Market list" empty={!items.length ? "No markets with observed data." : undefined} />
+              {selected && <MarketChoices selected={selected} items={items} onSelect={m => select(m.series_id)} />}
               <button
-                disabled={!crop || !mandi}
-                onClick={() => router.push(`/dashboard/${encodeURIComponent(crop.toLowerCase())}/${encodeURIComponent(mandi)}`)}
+                disabled={!selected}
+                onClick={() => selected && router.push(marketLink(selected))}
                 className="w-full py-3 mt-2 text-sm font-bold text-white bg-green-600 rounded-xl hover:bg-green-700 shadow-lg shadow-green-200 dark:shadow-green-900/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 🚀 Open Dashboard

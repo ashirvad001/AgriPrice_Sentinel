@@ -16,17 +16,13 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy import (
     String, Date, DateTime, Text, Float, Boolean, Integer,
-    UniqueConstraint, Index,
+    UniqueConstraint, Index, CheckConstraint, inspect,
 )
 from sqlalchemy.types import JSON  # fallback for SQLite
 from app.config import get_settings
+from app.market_data import IDENTITY
 
-# ── Try to import JSONB; fall back to plain JSON for SQLite ──────────────────
-try:
-    from sqlalchemy.dialects.postgresql import JSONB as _JSONB
-    _JsonColumn = _JSONB
-except ImportError:
-    _JsonColumn = JSON
+from sqlalchemy.dialects.postgresql import JSONB
 
 settings = get_settings()
 
@@ -38,7 +34,7 @@ def _utc_now() -> datetime:
 
 # Detect if we're using SQLite (which doesn't support JSONB)
 _is_sqlite = settings.DATABASE_URL.startswith("sqlite")
-_JsonType = JSON if _is_sqlite else _JsonColumn
+_JsonType = JSON().with_variant(JSONB(), "postgresql")
 
 
 # ── Engine with explicit connection pooling ──────────────────────────────────
@@ -69,15 +65,28 @@ class RawPrice(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     crop: Mapped[str] = mapped_column(String(100))
     state: Mapped[str] = mapped_column(String(100))
-    fetch_date: Mapped[datetime.date] = mapped_column(Date)
+    district: Mapped[str] = mapped_column(String(200))
+    market: Mapped[str] = mapped_column(String(200))
+    variety: Mapped[str] = mapped_column(String(200), server_default="")
+    grade: Mapped[str] = mapped_column(String(200), server_default="")
+    series_id: Mapped[str] = mapped_column(String(64))
+    fetch_date: Mapped[datetime.date] = mapped_column(Date)  # arrival date, never retrieval time
+    min_price: Mapped[float] = mapped_column(Float)
+    modal_price: Mapped[float] = mapped_column(Float)
+    max_price: Mapped[float] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(String(40))
     raw_data: Mapped[dict] = mapped_column(_JsonType)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: _utc_now().replace(tzinfo=None))
 
     __table_args__ = (
-        UniqueConstraint('crop', 'state', 'fetch_date', name='uq_rawprice_crop_state_date'),
-        # Composite index replaces three individual indexes — significantly
-        # faster for queries that filter on crop + state + date range.
-        Index('idx_rawprice_crop_state_date', 'crop', 'state', 'fetch_date'),
+        UniqueConstraint(*IDENTITY, name="uq_rawprice_observation"),
+        CheckConstraint("min_price > 0 AND min_price <= modal_price AND modal_price <= max_price",
+                        name="ck_price_range"),
+        CheckConstraint("trim(crop) <> '' AND trim(state) <> '' AND trim(district) <> '' AND trim(market) <> ''",
+                        name="ck_price_location"),
+        Index("idx_rawprice_crop_state_date", "crop", "state", "fetch_date"),
+        Index("ix_price_market_day", "crop", "market", "fetch_date"),
+        Index("ix_price_series_day", "series_id", "fetch_date"),
     )
 
 
@@ -224,5 +233,12 @@ class RetrainingLog(Base):
 
 
 async def init_db():
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    """Startup is read-only. Schema changes require an explicit Alembic command."""
+    def verify(conn):
+        schema = inspect(conn)
+        if not schema.has_table("raw_prices") or not any(
+            tuple(c["column_names"]) == IDENTITY for c in schema.get_unique_constraints("raw_prices")
+        ):
+            raise RuntimeError("Market schema missing or outdated. Run preflight and Alembic before startup.")
+    async with engine.connect() as conn:
+        await conn.run_sync(verify)

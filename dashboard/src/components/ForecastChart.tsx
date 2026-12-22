@@ -14,7 +14,7 @@ import EmptyState from "@/components/EmptyState";
 interface ForecastChartProps {
   forecast: ForecastResponse | undefined;
   history: PriceHistoryResponse | undefined;
-  crop: CropInfo;
+  crop: Pick<CropInfo, "name" | "emoji"> & Partial<CropInfo>;
   isLoading: boolean;
 }
 
@@ -92,9 +92,18 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
 
     // Historical prices
     if (history?.prices) {
-      const recent = history.prices.slice(-90);
-      for (const p of recent) {
+      let previous: number | undefined;
+      for (const p of history.prices) {
         if (p.modal_price != null) {
+          // Leave gaps in the calendar. Empty slots have no tooltip or price.
+          const current = Date.parse(p.date);
+          if (previous != null && current - previous <= 3650 * 86400000) {
+            for (let day = previous + 86400000; day < current; day += 86400000) {
+              const date = new Date(day).toISOString().slice(0, 10);
+              dataMap.set(date, { date });
+            }
+          }
+          previous = current;
           dataMap.set(p.date, { date: p.date, historical: p.modal_price });
         }
       }
@@ -146,7 +155,7 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
 
   // Seasonal annotations
   const seasonLabel = crop.season === "rabi" ? "Rabi" : crop.season === "kharif" ? "Kharif" : "Year-round";
-  const harvestMonth = MONTH_NAMES[crop.harvestMonth];
+  const harvestMonth = crop.harvestMonth == null ? null : MONTH_NAMES[crop.harvestMonth];
 
   return (
     <div className="bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-4 sm:p-6">
@@ -156,13 +165,13 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
             {crop.emoji} {crop.name} {forecast ? "Price Forecast" : "Price History"}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            {forecast ? `${forecast.horizon_days}-day forecast` : "Historical prices"} • {seasonLabel} crop • Harvest: {harvestMonth}
+            {forecast ? `${forecast.horizon_days}-day forecast` : "Historical prices"}{harvestMonth && ` • ${seasonLabel} crop • Harvest ${harvestMonth}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
           {history?.prices.some(p => p.modal_price != null) && (
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-blue-400 rounded" /> Historical
+            <span className="w-3 h-0.5 bg-blue-400 rounded" /> Observed · gaps indicate days without reports
           </span>
           )}
           {forecast && <>
@@ -261,7 +270,7 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
             dataKey="historical"
             stroke="none"
             fill="url(#gradHistorical)"
-            connectNulls
+            connectNulls={false}
             isAnimationActive={true}
             animationDuration={600}
           />
@@ -270,8 +279,8 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
             dataKey="historical"
             stroke="#3b82f6"
             strokeWidth={2}
-            dot={false}
-            connectNulls
+            dot={{ r: 1.6, fill: "#3b82f6" }}
+            connectNulls={false}
             isAnimationActive={true}
             animationDuration={600}
           />

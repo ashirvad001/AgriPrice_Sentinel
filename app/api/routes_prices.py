@@ -1,133 +1,75 @@
-"""
-api/routes_prices.py
-────────────────────
-Historical price retrieval from the raw_prices table.
-"""
-
+"""History is always one identified, observed price series in INR per quintal."""
 from datetime import date, timedelta
-from fastapi import APIRouter, Depends, Query
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, desc
 
-from app.database import RawPrice
-from app.api.schemas import CropPath, MandiPath, PriceHistoryResponse, PriceRecord
 from app.api.deps import get_db
-from app.logger import get_logger
-from app.utils.lttb import downsample
-import numpy as np
-
-logger = get_logger(__name__)
+from app.api.schemas import CropPath, MandiPath, PriceHistoryResponse, PriceRecord, MarketSeries
+from app.market_data import today, freshness, UNIT
+from app.repositories.market_repository import RawPrice, display, matched, resolve_series, AmbiguousMarket
 
 router = APIRouter(prefix="/api/v1", tags=["Historical Prices"])
+SeriesID = Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")]
 
 
-@router.get(
-    "/prices/{crop}/{mandi}",
-    response_model=PriceHistoryResponse,
-    summary="Get historical mandi prices",
-    description=(
-        "Returns historical daily prices for a crop at a given mandi "
-        "from the PostgreSQL `raw_prices` table.  Defaults to the last 365 days."
-    ),
-)
+def metadata(row):
+    return MarketSeries(
+        series_id=row.series_id, crop=display(row, "crop"), mandi=display(row, "market"),
+        state=display(row, "state"), district=display(row, "district"), variety=display(row, "variety"),
+        grade=display(row, "grade"), last_observation_date=row.fetch_date, source=row.source,
+        freshness=freshness(row.fetch_date), unit=UNIT,
+    )
+
+
+@router.get("/markets", response_model=list[MarketSeries])
+async def markets(db: Annotated[AsyncSession, Depends(get_db)], crop: str | None = None,
+                  state: str | None = None, district: str | None = None, mandi: str | None = None,
+                  limit: Annotated[int, Query(ge=1, le=500)] = 250,
+                  offset: Annotated[int, Query(ge=0)] = 0):
+    latest = (select(RawPrice.series_id, func.max(RawPrice.fetch_date).label("day"))
+              .where(*matched(crop, mandi, state=state, district=district))
+              .group_by(RawPrice.series_id).subquery())
+    stmt = (select(RawPrice).join(latest, (RawPrice.series_id == latest.c.series_id)
+                                 & (RawPrice.fetch_date == latest.c.day))
+            .order_by(RawPrice.crop, RawPrice.state, RawPrice.district, RawPrice.market, RawPrice.series_id)
+            .offset(offset).limit(limit))
+    return [metadata(row) for row in (await db.scalars(stmt)).all()]
+
+
+@router.get("/prices/{crop}/{mandi}", response_model=PriceHistoryResponse)
 async def get_prices(
-    crop: CropPath,
-    mandi: MandiPath,
-    days: int = Query(365, ge=1, le=3650, description="Number of days of history to return"),
-    db: AsyncSession = Depends(get_db),
+    crop: CropPath, mandi: MandiPath, db: Annotated[AsyncSession, Depends(get_db)],
+    days: Annotated[int, Query(ge=1, le=3650)] = 365,
+    state: str | None = None, district: str | None = None,
+    variety: str | None = None, grade: str | None = None, series_id: SeriesID = None,
+    start_date: date | None = None, end_date: date | None = None,
+    limit: Annotated[int, Query(ge=1, le=3650)] = 365,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ):
-    """
-    **Historical prices** for a crop–mandi pair.
-
-    - **crop**: Crop name (e.g. `wheat`, `rice`)
-    - **mandi**: Mandi market name
-    - **days**: Look-back window in days (default: 365, max: 3650)
-
-    Returns an ordered list of daily price records with `modal_price`,
-    `min_price`, and `max_price` from the mandi dataset.
-    """
-    cutoff = date.today() - timedelta(days=days)
-
-    stmt = (
-        select(RawPrice)
-        .where(
-            and_(
-                RawPrice.crop.ilike(crop),
-                RawPrice.fetch_date >= cutoff,
-            )
-        )
-        .order_by(desc(RawPrice.fetch_date))
-    )
-
-    result = await db.execute(stmt)
-    rows = result.scalars().all()
-
-    # Extract price fields from the raw_data JSON column
-    prices: list[PriceRecord] = []
-    for row in rows:
-        raw = row.raw_data or {}
-        # Filter by mandi if present in raw_data
-        row_mandi = raw.get("market_name", raw.get("mandi", ""))
-        if mandi.lower() not in row_mandi.lower() and row_mandi:
-            continue
-        prices.append(PriceRecord(
-            date=row.fetch_date,
-            modal_price=raw.get("modal_price"),
-            min_price=raw.get("min_price"),
-            max_price=raw.get("max_price"),
-            mandi=row_mandi or mandi,
-        ))
-
-    # Sort prices chronologically
-    prices.sort(key=lambda x: x.date)
-
-    original_count = len(prices)
-
-    # Downsample using LTTB if there are too many points
-    MAX_POINTS = 365
-    if len(prices) > MAX_POINTS:
-        logger.info(f"Downsampling {len(prices)} points to {MAX_POINTS} via LTTB for {crop}/{mandi}")
-        
-        # We need a numeric x-axis for LTTB (e.g. timestamp)
-        # Filter out records without a modal price, as we need a y-value
-        valid_prices = [p for p in prices if p.modal_price is not None]
-        
-        if len(valid_prices) > MAX_POINTS:
-            data_points = np.array([
-                [p.date.toordinal(), p.modal_price] 
-                for p in valid_prices
-            ])
-            
-            try:
-                downsampled_data = downsample(data_points.tolist(), n_out=MAX_POINTS)
-                
-                # Reconstruct PriceRecord list from downsampled ordinals
-                # Note: This loses min/max info on the dropped points, 
-                # but preserves the visual shape of the time series
-                downsampled_prices = []
-                # Map ordinals back to original records for full data (if needed)
-                ordinal_to_record = {p.date.toordinal(): p for p in valid_prices}
-                
-                for x, y in downsampled_data:
-                    ordinal = int(x)
-                    original_record = ordinal_to_record.get(ordinal)
-                    if original_record:
-                        downsampled_prices.append(original_record)
-                    else:
-                        # Fallback if interpolation happened (unlikely with LTTB on int x)
-                        downsampled_prices.append(PriceRecord(
-                            date=date.fromordinal(ordinal),
-                            modal_price=y,
-                            mandi=mandi,
-                        ))
-                prices = downsampled_prices
-            except Exception as e:
-                logger.error(f"LTTB downsampling failed: {e}")
-
-    return PriceHistoryResponse(
-        crop=crop,
-        mandi=mandi,
-        days_requested=days,
-        total_records=original_count,
-        prices=prices,
-    )
+    end = end_date or today()
+    if end < date(1900, 1, 1):
+        raise HTTPException(422, "Invalid end date")
+    start = start_date or end - timedelta(days=days - 1)
+    if start > end:
+        raise HTTPException(422, "start_date cannot follow end_date")
+    try:
+        key = await resolve_series(db, crop, mandi, state=state, district=district,
+                                   variety=variety, grade=grade, series_id=series_id)
+    except AmbiguousMarket as exc:
+        raise HTTPException(409, str(exc)) from None
+    info = dict(crop=crop, mandi=mandi, days_requested=(end - start).days + 1, offset=offset)
+    if not key:
+        return PriceHistoryResponse(**info, total_records=0, prices=[])
+    scope = [RawPrice.series_id == key, RawPrice.fetch_date <= today()]
+    last = await db.scalar(select(RawPrice).where(*scope).order_by(RawPrice.fetch_date.desc()).limit(1))
+    info.update(metadata(last).model_dump(exclude={"crop", "mandi"}))
+    scope.append(RawPrice.fetch_date.between(start, end))
+    total = await db.scalar(select(func.count()).select_from(RawPrice).where(*scope))
+    rows = (await db.scalars(select(RawPrice).where(*scope)
+                             .order_by(RawPrice.fetch_date).limit(limit).offset(offset))).all()
+    records = [PriceRecord(date=r.fetch_date, min_price=r.min_price, max_price=r.max_price,
+                           modal_price=r.modal_price, mandi=display(r, "market"), source=r.source) for r in rows]
+    return PriceHistoryResponse(**info, total_records=total, prices=records, has_more=offset + len(rows) < total)

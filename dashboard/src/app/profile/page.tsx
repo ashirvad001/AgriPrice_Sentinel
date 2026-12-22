@@ -11,7 +11,8 @@ import {
   MapPin, Phone, Leaf, Bell, TrendingUp, Settings, Edit3,
   ChevronRight, LogOut, FlaskConical
 } from "lucide-react";
-import { CROPS } from "@/lib/crops";
+import { MarketChoices, useMarketSelection } from "@/components/CropMandiSelector";
+import { marketLink, type MarketSeries } from "@/lib/api";
 
 export default function FarmerProfileDashboard() {
   const router = useRouter();
@@ -20,8 +21,7 @@ export default function FarmerProfileDashboard() {
   const [activeTab, setActiveTab] = useState<"dashboard" | "settings">("dashboard");
   const [editMode, setEditMode] = useState(false);
   const [editedUser, setEditedUser] = useState<Partial<UserProfile>>({});
-  const [crop, setCrop] = useState("Wheat");
-  const [market, setMarket] = useState("Indore Mandi");
+  const { query: catalog, items, selected, select } = useMarketSelection();
 
   useEffect(() => {
     if (!isLoading && !isLoggedIn) {
@@ -136,7 +136,11 @@ export default function FarmerProfileDashboard() {
               <h3 className="font-bold text-gray-900 dark:text-white text-lg mb-4 flex items-center gap-2"><TrendingUp className="w-5 h-5 text-green-600 dark:text-green-400" /> Market Snapshot (Your Crops)</h3>
               <div className="grid sm:grid-cols-2 gap-4">
                 {!myCrops.length && <p className="text-sm text-slate-500">Add crops in account settings to see reported prices.</p>}
-                {myCrops.slice(0, 2).map(name => <CropSnapshot key={name} crop={name} mandi={market} />)}
+                {myCrops.slice(0, 2).map(name => {
+                  const market = items.find(m => m.crop.toLowerCase() === name.toLowerCase() && m.series_id === selected?.series_id)
+                    ?? items.find(m => m.crop.toLowerCase() === name.toLowerCase());
+                  return market ? <CropSnapshot key={market.series_id} market={market} /> : <p key={name}>{name} · No observed market available</p>;
+                })}
               </div>
 
               {/* Forecast selection */}
@@ -147,30 +151,18 @@ export default function FarmerProfileDashboard() {
                  <div className="p-6 relative z-10">
                     <div className="flex items-center justify-between mb-6">
                       <div>
-                        <h3 className="font-bold text-xl flex items-center gap-2"><span className="text-xl">🤖</span> Custom Price Forecast</h3>
+                        <h3 className="font-bold text-xl flex items-center gap-2"><span className="text-xl">🤖</span> Market history</h3>
                         <p className="text-slate-400 text-sm mt-1">Choose a market to update your snapshot or check a forecast.</p>
                       </div>
 
                     </div>
 
                     <div className="grid sm:grid-cols-3 gap-4 mb-6">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-semibold text-slate-400">SELECT CROP</label>
-                        <select value={crop} onChange={e => setCrop(e.target.value)} className="w-full bg-slate-800/80 border border-slate-700 text-white text-sm rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-green-500 outline-none">
-                          {CROPS.map(c => <option key={c.name}>{c.name}</option>)}
-                        </select>
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-semibold text-slate-400">SELECT MARKET</label>
-                        <select value={market} onChange={e => setMarket(e.target.value)} className="w-full bg-slate-800/80 border border-slate-700 text-white text-sm rounded-xl py-2.5 px-3 focus:ring-2 focus:ring-green-500 outline-none">
-                          <option>Indore Mandi</option>
-                          <option>Azadpur Mandi</option>
-                          <option>Karnal Mandi</option>
-                        </select>
-                      </div>
+                      <MarketStatus query={catalog} action="Market list" empty={!items.length ? "No markets available" : undefined} />
+                      {selected && <MarketChoices items={items} selected={selected} onSelect={m => select(m.series_id)} />}
                       <div className="flex items-end">
-                        <button onClick={() => router.push(`/dashboard/${encodeURIComponent(crop)}/${encodeURIComponent(market)}`)} className="w-full bg-green-500 hover:bg-green-400 text-slate-900 font-bold text-sm rounded-xl py-2.5 transition-all shadow-[0_0_20px_rgba(34,197,94,0.3)] hover:shadow-[0_0_25px_rgba(34,197,94,0.5)]">
-                          Run Prediction
+                        <button disabled={!selected} onClick={() => selected && router.push(marketLink(selected))} className="w-full bg-green-500 hover:bg-green-400 text-slate-900 font-bold text-sm rounded-xl py-2.5 transition-all shadow-[0_0_20px_rgba(34,197,94,0.3)] hover:shadow-[0_0_25px_rgba(34,197,94,0.5)]">
+                          View market
                         </button>
                       </div>
                     </div>
@@ -259,13 +251,14 @@ export default function FarmerProfileDashboard() {
   );
 }
 
-function CropSnapshot({ crop, mandi }: { crop: string; mandi: string }) {
-  const query = usePriceHistory(crop, mandi, 90);
+function CropSnapshot({ market }: { market: MarketSeries }) {
+  const { crop, mandi } = market;
+  const query = usePriceHistory(crop, mandi, 90, market.series_id, market.last_observation_date);
   const { historyIsStale } = useMarketTime();
   const latest = query.isError ? undefined : query.data?.prices.findLast(p => p.modal_price != null);
   return (
     <div className="rounded-2xl bg-white dark:bg-slate-900 p-5 shadow-sm border border-gray-200 dark:border-slate-800 space-y-2">
-      <Link href={`/dashboard/${encodeURIComponent(crop)}/${encodeURIComponent(mandi)}`}
+      <Link href={marketLink(market)}
         className="flex items-center justify-between font-bold dark:text-white">
         {crop} · {mandi} <ChevronRight className="size-5" />
       </Link>

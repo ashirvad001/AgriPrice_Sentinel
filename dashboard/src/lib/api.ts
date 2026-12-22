@@ -16,11 +16,25 @@ const forecastResponse = z.object({
   recommendation_reason: z.string(), forecast_source: z.literal("model"),
   forecast: z.array(forecastDay), generated_at: timestamp,
 });
-const priceRecord = z.object({
-  date, modal_price: z.number().nullable(), min_price: z.number().nullable(),
-  max_price: z.number().nullable(), mandi: z.string().nullable(),
+const marketSeries = z.object({
+  series_id: z.string().regex(/^[a-f0-9]{64}$/), crop: z.string(), mandi: z.string(),
+  district: z.string(), state: z.string(), variety: z.string(), grade: z.string(),
+  unit: z.literal("INR/quintal"), source: z.string(), last_observation_date: date,
+  freshness: z.enum(["today", "recent", "stale"]),
 });
-const priceHistory = z.object({
+export type MarketSeries = z.infer<typeof marketSeries>;
+const priceRecord = z.object({
+  source: z.string().nullish(),
+  date, modal_price: z.number().positive().nullable(), min_price: z.number().positive().nullable(),
+  max_price: z.number().positive().nullable(), mandi: z.string().nullable(),
+}).refine(p => p.modal_price == null || (
+  (p.min_price == null || p.min_price <= p.modal_price) &&
+  (p.max_price == null || p.max_price >= p.modal_price)
+));
+const priceHistory = marketSeries.partial().extend({
+  series_id: z.string().nullish(), district: z.string().nullish(), state: z.string().nullish(),
+  variety: z.string().nullish(), grade: z.string().nullish(), source: z.string().nullish(),
+  last_observation_date: date.nullish(), freshness: z.enum(["today", "recent", "stale", "unavailable"]).optional(),
   crop: z.string(), mandi: z.string(), days_requested: z.number().int(),
   total_records: z.number().int(), prices: z.array(priceRecord),
 });
@@ -74,7 +88,8 @@ export function requestError(error: unknown, action: string): string {
       ? data.detail.map((item: { msg?: string }) => item?.msg).filter(Boolean).join(" ") : "";
     return details || "Invalid request. Please check your selections.";
   }
-  if (status === 409) return "This record already exists.";
+  if (status === 409) return ["Price history", "Forecast"].includes(action)
+    ? "Multiple markets or varieties match. Select a specific market above." : "This record already exists.";
   return `${action} request failed (HTTP ${status}). Please try again.`;
 }
 
@@ -85,13 +100,38 @@ function marketPath(crop: string, mandi: string) {
 // Surface network errors immediately, including when the browser is already offline.
 const queryOptions = { staleTime: 60_000, retry: false, refetchOnWindowFocus: true, networkMode: "always" as const };
 
-export function useForecast(crop: string, mandi: string, horizon: number) {
+export function useMarkets() {
   return useQuery({
     ...queryOptions,
-    queryKey: ["forecast", "model", crop, mandi, horizon],
+    queryKey: ["observed-markets"],
+    queryFn: async ({ signal }) => {
+      const markets: MarketSeries[] = [];
+      const ids = new Set<string>();
+      for (let offset = 0; ; offset += 500) {
+        const { data } = await apiClient.get("/api/v1/markets", { params: { limit: 500, offset }, signal });
+        const page = z.array(marketSeries).max(500).parse(data);
+        for (const item of page) {
+          if (ids.has(item.series_id)) throw new Error("Repeated market page");
+          ids.add(item.series_id);
+          markets.push(item);
+        }
+        if (page.length < 500) return markets;
+      }
+    },
+  });
+}
+
+export function marketLink(item: MarketSeries) {
+  return "/dashboard/" + marketPath(item.crop, item.mandi) + "?series_id=" + item.series_id;
+}
+
+export function useForecast(crop: string, mandi: string, horizon: number, seriesId?: string) {
+  return useQuery({
+    ...queryOptions,
+    queryKey: ["forecast", "model", crop, mandi, horizon, seriesId],
     queryFn: async ({ signal }) => {
       const { data } = await apiClient.get("/api/v1/forecast/" + marketPath(crop, mandi), {
-        params: { horizon }, signal,
+        params: { horizon, series_id: seriesId }, signal,
       });
       return forecastResponse.refine(f => f.crop === crop && f.mandi === mandi &&
         f.horizon_days === horizon && f.forecast.length === horizon).parse(data);
@@ -100,15 +140,16 @@ export function useForecast(crop: string, mandi: string, horizon: number) {
   });
 }
 
-export function usePriceHistory(crop: string, mandi: string, days = 365) {
+export function usePriceHistory(crop: string, mandi: string, days = 365, seriesId?: string, endDate?: string) {
   return useQuery({
     ...queryOptions,
-    queryKey: ["prices", "market", crop, mandi, days],
+    queryKey: ["prices", "market", crop, mandi, days, seriesId, endDate],
     queryFn: async ({ signal }) => {
       const { data } = await apiClient.get("/api/v1/prices/" + marketPath(crop, mandi), {
-        params: { days }, signal,
+        params: { days, series_id: seriesId, end_date: endDate }, signal,
       });
       return priceHistory.refine(h => h.crop === crop && h.mandi === mandi &&
+        (!seriesId || h.series_id === seriesId || (!h.series_id && !h.prices.length)) &&
         h.prices.every(p => !p.mandi || p.mandi.toLowerCase() === mandi.toLowerCase())).parse(data);
     },
     enabled: !!crop && !!mandi,

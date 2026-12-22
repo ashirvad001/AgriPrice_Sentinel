@@ -5,6 +5,7 @@ Forecast endpoint using Clean Architecture (Service-Repository pattern).
 Delegates all business logic and data access to ForecastService.
 """
 
+from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,9 +33,10 @@ async def get_forecast(
     mandi: MandiPath,
     horizon: int = Query(30, ge=1, le=90, description="Forecast horizon in days"),
     db: AsyncSession = Depends(get_db),
+    series_id: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
 ):
     """Forecast crop prices for a given mandi using fresh model inference."""
-    service = ForecastService(db)
+    service = ForecastService(db, series_id)
     response, source = await service.get_forecast(crop, mandi, horizon, force_refresh=True)
 
     resp = JSONResponse(content=response.model_dump(mode="json"))

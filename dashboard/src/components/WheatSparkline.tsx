@@ -1,5 +1,5 @@
 "use client";
-import { useMarketTime, usePriceHistory } from "@/lib/api";
+import { useMarkets, useMarketTime, usePriceHistory } from "@/lib/api";
 import { MarketStatus } from "./MarketStatus";
 import { TrendingUp, TrendingDown } from "lucide-react";
 import { ResponsiveContainer, AreaChart, Area, Tooltip, YAxis } from "recharts";
@@ -18,7 +18,10 @@ function SparkTooltip({ active, payload }: { active?: boolean; payload?: Array<{
 }
 
 export default function WheatSparkline() {
-  const query = usePriceHistory("Wheat", "Indore Mandi", 90);
+  const markets = useMarkets();
+  const wheat = markets.data?.filter(m => m.crop.toLowerCase() === "wheat")
+    .sort((a,b) => b.last_observation_date.localeCompare(a.last_observation_date))[0];
+  const query = usePriceHistory(wheat?.crop ?? "", wheat?.mandi ?? "", 90, wheat?.series_id, wheat?.last_observation_date);
   const { historyIsStale } = useMarketTime();
   const data = query.data?.prices.flatMap(p =>
     p.modal_price == null ? [] : [{ date: p.date, price: p.modal_price }]
@@ -26,8 +29,8 @@ export default function WheatSparkline() {
   if (query.isLoading || query.isError || !data.length) {
     return (
       <div className="min-h-64 flex flex-col justify-center px-4 gap-3 text-slate-600 dark:text-slate-300">
-        <h3>Wheat price trend · Indore Mandi</h3>
-        <MarketStatus query={query} action="Price history" empty="No historical data for this market." />
+        <h3>Wheat price trend {wheat && "· " + wheat.mandi}</h3>
+        <MarketStatus query={wheat ? query : markets} action="Price history" empty="No historical data for this market." />
       </div>
     );
   }
@@ -48,7 +51,7 @@ export default function WheatSparkline() {
       {/* Header row */}
       <div className="flex items-center justify-between px-1">
         <div>
-          <p className="text-xs text-gray-400 dark:text-slate-500 uppercase tracking-wide">Wheat · Indore Mandi · {last.date} {stale && "· Stale"}</p>
+          <p className="text-xs text-gray-400 dark:text-slate-500 uppercase tracking-wide">Wheat · {wheat?.mandi} · {last.date} {stale && "· Stale"}</p>
           <div className="flex items-center gap-2">
             <p className="text-xl font-bold text-gray-800 dark:text-white">
               ₹{lastPrice?.toLocaleString("en-IN")}

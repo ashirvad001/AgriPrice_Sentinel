@@ -118,15 +118,14 @@ def _load_crop_data(session: Session, crop: str, mandi: str, years: int = 3) -> 
     # ── Try database first ───────────────────────────────────────────────
     if session is not None:
         cutoff = date.today() - timedelta(days=years * 365)
-        query = text("""
-            SELECT fetch_date, raw_data
-            FROM raw_prices
-            WHERE LOWER(crop) = LOWER(:crop)
-              AND raw_data->>'market_name' ILIKE :mandi
-              AND fetch_date >= :cutoff
-            ORDER BY fetch_date ASC
-        """)
-        rows = session.execute(query, {"crop": crop, "mandi": mandi, "cutoff": cutoff}).fetchall()
+        from app.database import RawPrice
+        from app.repositories.market_repository import matched, AmbiguousMarket
+        keys = session.scalars(select(RawPrice.series_id).where(*matched(crop, mandi)).distinct().limit(2)).all()
+        if len(keys) > 1:
+            raise AmbiguousMarket("Refusing to combine distinct market series")
+        rows = session.execute(select(RawPrice.fetch_date, RawPrice.raw_data)
+                               .where(RawPrice.series_id == keys[0], RawPrice.fetch_date >= cutoff)
+                               .order_by(RawPrice.fetch_date)).all() if keys else []
 
         if rows:
             records = []

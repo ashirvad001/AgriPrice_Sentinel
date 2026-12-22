@@ -9,6 +9,11 @@ const confirm = (route: Route) => route.fulfill({ status: 201, json: {
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/**", route => route.abort());
+  await page.route("**/api/v1/markets**", route => route.fulfill({ json: ["Wheat", "Rice"].map((crop, i) => ({
+    crop, series_id: String(i).repeat(64), mandi: "Lucknow Mandi", state: "Uttar Pradesh", district: "Lucknow",
+    variety: "", grade: "", source: "agmarknet-parquet", unit: "INR/quintal", last_observation_date: "2026-04-20",
+    freshness: "stale",
+  })) }));
   await page.addInitScript(() => {
     localStorage.setItem("auth_token", "fixture");
     localStorage.setItem("auth_user", JSON.stringify({ phone: "0000000000", full_name: null }));

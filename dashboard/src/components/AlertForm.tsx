@@ -18,8 +18,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 
-import { requestError, useSubscribeAlert } from "@/lib/api";
-import { CROPS, STATES, getDistricts, getMandis } from "@/lib/crops";
+import { requestError, useMarkets, useSubscribeAlert, type MarketSeries } from "@/lib/api";
+import { CROPS } from "@/lib/crops";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ZOD SCHEMA
@@ -83,6 +83,28 @@ const WHATSAPP_TEMPLATES: Record<string, (crop: string, price: number, mandi: st
 // COMPONENT
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function AlertForm() {
+  const catalog = useMarkets();
+  const items = catalog.data ?? [];
+  // Existing subscriptions only store crop + mandi. Never collapse two districts or grades.
+  const counts = new Map<string, number>();
+  const pair = (m: MarketSeries) => JSON.stringify([m.crop, m.mandi]).toLowerCase();
+  for (const item of items) counts.set(pair(item), (counts.get(pair(item)) ?? 0) + 1);
+  const eligible = items.filter(m => counts.get(pair(m)) === 1);
+  if (!eligible.length) return (
+    <div className="space-y-3 text-sm text-slate-300">
+      <p>{catalog.isLoading ? "Loading markets…" : "No uniquely identifiable markets available for alerts."}</p>
+      {catalog.isError && <button onClick={() => void catalog.refetch()} className="underline">Retry alert markets</button>}
+      <Button disabled>Subscribe to Alerts</Button>
+    </div>
+  );
+  return <MarketAlertForm markets={eligible} />;
+}
+
+function MarketAlertForm({ markets }: { markets: MarketSeries[] }) {
+  const STATES = [...new Set(markets.map(m => m.state))];
+  const getDistricts = (state: string) => [...new Set(markets.filter(m => m.state === state).map(m => m.district))];
+  const getMandis = (state: string, district: string) => [...new Set(markets.filter(m =>
+    m.state === state && m.district === district).map(m => m.mandi))];
   const { user, token, isDemo } = useAuth();
   const [failure, setFailure] = useState("");
   const submitting = useRef(false);
@@ -114,6 +136,8 @@ export default function AlertForm() {
   const districts = getDistricts(selectedState);
   const mandis = getMandis(selectedState, selectedDistrict);
 
+  const available = markets.filter(m => m.state === selectedState && m.district === selectedDistrict && m.mandi === watchAll.mandi);
+
   // WhatsApp preview text
   const previewCrop = watchAll.crops?.[0];
   const previewMsg = previewCrop && watchAll.threshold && watchAll.mandi
@@ -122,6 +146,10 @@ export default function AlertForm() {
 
   const onSubmit = async (data: AlertFormData) => {
     if (submitting.current || !token || !user || isDemo) return;
+    if (data.crops.some(crop => !available.some(m => m.crop === crop))) {
+      setFailure("The selected market changed. Choose a listed crop.");
+      return;
+    }
     submitting.current = true;
     setFailure("");
     const saved: string[] = [];
@@ -227,7 +255,8 @@ export default function AlertForm() {
                 Crops <span className="text-slate-500">(select multiple)</span>
               </Label>
               <div className="grid grid-cols-4 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
-                {CROPS.map((crop) => {
+                {available.map(market => {
+                  const crop = CROPS.find(c => c.name === market.crop) ?? { name: market.crop, emoji: "🌿" };
                   const selected = watchAll.crops?.includes(crop.name);
                   return (
                     <button
@@ -272,6 +301,7 @@ export default function AlertForm() {
                     setSelectedDistrict(d);
                     setValue("state", v);
                     setValue("district", d);
+                    setValue("crops", []);
                     setValue("mandi", getMandis(v, d)[0]);
                   }}
                 >
@@ -294,6 +324,7 @@ export default function AlertForm() {
                     if (!v) return;
                     setSelectedDistrict(v);
                     setValue("district", v);
+                    setValue("crops", []);
                     setValue("mandi", getMandis(selectedState, v)[0]);
                   }}
                 >
@@ -312,7 +343,7 @@ export default function AlertForm() {
                 <Label className="text-slate-300 text-sm">Mandi</Label>
                 <Select
                   value={watchAll.mandi}
-                  onValueChange={(v) => { if (v) setValue("mandi", v); }}
+                  onValueChange={(v) => { if (v) { setValue("crops", []); setValue("mandi", v); } }}
                 >
                   <SelectTrigger className="bg-slate-900/80 border-slate-600/50 text-white text-xs">
                     <SelectValue />

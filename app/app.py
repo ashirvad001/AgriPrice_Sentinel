@@ -57,16 +57,7 @@ async def lifespan(app: FastAPI):
     logger.info("Starting AgriPrice Sentinel API...")
     app.state.model_readiness = _build_readiness_payload(False, "Startup readiness probe has not run yet")
 
-    try:
-        import alembic.config
-
-        alembic.config.main(argv=["upgrade", "head"])
-        logger.info("Database migrations applied")
-    except (Exception, SystemExit) as exc:
-        logger.warning(f"Database migration skipped ({exc})")
-        await init_db()
-        logger.info("Database tables initialized via SQLAlchemy")
-
+    await init_db()
     await init_redis()
     app.state.model_readiness = _run_startup_model_probe()
 

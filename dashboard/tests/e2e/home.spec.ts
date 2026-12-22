@@ -169,3 +169,28 @@ test("loading is visible and a failed refresh clears the previous model output",
   await expect(page.getByRole("heading", { name: /Wheat Price History/ })).toBeVisible();
   await expect(page.getByText(/^(SELL|HOLD)$/)).toHaveCount(0);
 });
+
+test("ambiguous markets require a district and never display a different series", async ({ page }) => {
+  const catalog = ["Central", "South"].map((district, i) => ({
+    crop: "Wheat", state: "Punjab", district, mandi: "Indore", variety: "", grade: "",
+    series_id: String(i).repeat(64), unit: "INR/quintal", freshness: "today",
+    source: "agmarknet-parquet", last_observation_date: date(),
+  }));
+  await page.route("**/api/v1/markets**", route => route.fulfill({ json: catalog }));
+  await page.route("**/api/v1/prices/**", route => {
+    const id = new URL(route.request().url()).searchParams.get("series_id");
+    if (!id) return route.fulfill({ status: 409 });
+    return route.fulfill({ json: {
+      ...catalog[1], days_requested: 365, total_records: 1,
+      prices: [{ date: date(), modal_price: 1100, min_price: 1000, max_price: 1200, mandi: "Indore" }],
+    } });
+  });
+  await page.goto(market);
+  await expect(page.getByText(/Multiple markets or varieties/)).toBeVisible();
+  await page.getByRole("combobox", { name: "Commodity" }).selectOption("Wheat");
+  await expect(page.getByText(/API returned unexpected data/)).toBeVisible();
+  await expect(page.getByText(/Latest price/)).toContainText("N/A");
+  await page.getByRole("combobox", { name: "Mandi and variety" }).selectOption(catalog[1].series_id);
+  await expect(page.getByText(/Latest reported price on/)).toContainText("₹1,100");
+  await expect(page.getByText("South · Punjab", { exact: true })).toBeVisible();
+});

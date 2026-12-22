@@ -12,6 +12,8 @@ interface TopBarProps {
   mandi: string;
   currentPrice: number | null;
   now: number;
+  seriesId?: string;
+  lastObservation?: string;
   recommendation: string | null;
   generatedAt?: string | null;
   msp?: number | null;
@@ -36,10 +38,11 @@ function getFreshnessColor(age: number) {
 }
 
 /* ── Component ─────────────────────────────────────────────────────────────── */
-export default function TopBar({ crop, mandi, currentPrice: initialPrice, recommendation: displayRec, generatedAt, msp, now }: TopBarProps) {
-  const { latestPrice, changePct, timestamp, isConnected } = usePriceStream(crop.name, mandi);
+export default function TopBar({ crop, mandi, currentPrice: initialPrice, recommendation: displayRec, generatedAt, msp, now, seriesId, lastObservation }: TopBarProps) {
+  const { latestPrice, changePct, timestamp, observationDate, source, isConnected } = usePriceStream(crop.name, mandi, seriesId);
   
-  const displayPrice = latestPrice ?? initialPrice;
+  const validStream = !lastObservation || (observationDate && observationDate >= lastObservation);
+  const displayPrice = validStream ? latestPrice ?? initialPrice : initialPrice;
   const isSell = displayRec === "SELL";
   const recColor = isSell
     ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
@@ -60,7 +63,7 @@ export default function TopBar({ crop, mandi, currentPrice: initialPrice, recomm
         </div>
         <div className="space-y-1.5">
           {/* Crop + Mandi Selector (TASK 9) */}
-          <CropMandiSelector currentCrop={crop.name} currentMandi={mandi} />
+          <CropMandiSelector currentCrop={crop.name} currentMandi={mandi} seriesId={seriesId} />
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Live Price with freshness dot */}
@@ -81,7 +84,9 @@ export default function TopBar({ crop, mandi, currentPrice: initialPrice, recomm
               </span>
             )}
 
-            {timestamp && <span className="text-xs text-slate-400">Stream updated {new Date(timestamp).toLocaleString("en-IN")}</span>}
+            {timestamp && validStream && observationDate && <span className="text-xs text-slate-400">
+              Reported {observationDate} · {source} {now - Date.parse(observationDate) > 14 * 86400000 && "· Stale"}
+            </span>}
             {msp != null && <Badge variant="outline" className="bg-slate-800 text-amber-400 border-amber-500/30 font-medium px-2.5 py-1">
               MSP ₹{msp}
             </Badge>}

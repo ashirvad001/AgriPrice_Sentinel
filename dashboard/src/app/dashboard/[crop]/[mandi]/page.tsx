@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { MarketStatus } from "@/components/MarketStatus";
 import TopBar from "@/components/TopBar";
 import dynamic from "next/dynamic";
 const ForecastChart = dynamic(() => import("@/components/ForecastChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 const ShapChart = dynamic(() => import("@/components/ShapChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 import AlertForm from "@/components/AlertForm";
-import { useForecast, useMarketTime, usePriceHistory, useShapFeatures } from "@/lib/api";
+import { useForecast, useMarketTime, useMarkets, usePriceHistory, useShapFeatures } from "@/lib/api";
 import { CROPS } from "@/lib/crops";
 import { useAuth } from "@/lib/auth-context";
 
@@ -30,8 +30,11 @@ export default function DashboardPage() {
   const mandiStr = decodeSegment(params.mandi as string);
   
   const [horizon, setHorizon] = useState(30);
-  const prediction = useForecast(cropStr, mandiStr, horizon);
-  const prices = usePriceHistory(cropStr, mandiStr);
+  const seriesId = useSearchParams().get("series_id") ?? undefined;
+  const catalog = useMarkets();
+  const selected = catalog.data?.find(m => m.series_id === seriesId);
+  const prediction = useForecast(cropStr, mandiStr, horizon, seriesId);
+  const prices = usePriceHistory(cropStr, mandiStr, 365, seriesId, selected?.last_observation_date);
   const explanation = useShapFeatures(cropStr);
   const forecast = prediction.isError ? undefined : prediction.data;
   const history = prices.isError ? undefined : prices.data;
@@ -67,7 +70,9 @@ export default function DashboardPage() {
   return (
     <div className="dark min-h-screen bg-slate-950 text-slate-100 pb-20">
       <TopBar
-        key={JSON.stringify([cropStr, mandiStr])}
+        key={JSON.stringify([cropStr, mandiStr, seriesId])}
+        seriesId={seriesId}
+        lastObservation={latest?.date}
         msp={forecast?.msp}
         crop={cropInfo}
         mandi={mandiStr}
@@ -115,9 +120,13 @@ export default function DashboardPage() {
           <MarketStatus query={prediction} action="Forecast"
             stale={staleForecast ? "Stale forecast. Selling advice is hidden until the model refreshes." : undefined} />
           <MarketStatus query={prices} action="Price history"
-            empty={!latest ? "No historical data for this market." : undefined}
-            stale={staleHistory ? "Stale market data. Selling advice is hidden." : undefined} />
-          {latest && <p className="text-xs text-slate-400">Latest reported price on {latest.date}</p>}
+            empty={!latest ? history?.last_observation_date ? "No reports in this date range." : "No historical data for this market." : undefined}
+            stale={staleHistory || history?.freshness === "stale" ? "Stale market data. Selling advice is hidden." : undefined} />
+          {history?.last_observation_date && <div className="text-sm text-slate-300 space-y-1">
+            <p>{[history.district, history.state, history.variety, history.grade].filter(Boolean).join(" · ")}</p>
+            <p>Last observation {history.last_observation_date} · {history.unit} · Source {history.source}</p>
+          </div>}
+          {latest && <p className="text-xs text-slate-400">Latest reported price on {latest.date} · ₹{latest.modal_price?.toLocaleString("en-IN")}/quintal</p>}
 
           {/* Stats chips row */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">

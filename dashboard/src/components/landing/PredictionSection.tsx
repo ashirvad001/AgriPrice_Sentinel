@@ -5,15 +5,15 @@ import { MarketStatus } from "../MarketStatus";
 import ForecastChart from "../ForecastChart";
 import { CROPS } from "@/lib/crops";
 
-const crops = ["Wheat", "Rice", "Maize", "Gram", "Cotton"];
-const locations = ["Azadpur Mandi", "Indore Mandi", "Ludhiana Mandi", "Lasalgaon Mandi"];
+import { MarketChoices, useMarketSelection } from "../CropMandiSelector";
 
 export default function PredictionSection() {
-  const [crop, setCrop] = useState("Wheat");
-  const [location, setLocation] = useState(locations[0]);
+  const { query, selected, items, select } = useMarketSelection();
+  const crop = selected?.crop ?? "";
+  const location = selected?.mandi ?? "";
   const [horizon, setHorizon] = useState(30);
-  const forecast = useForecast(crop, location, horizon);
-  const history = usePriceHistory(crop, location, 90);
+  const forecast = useForecast(crop, location, horizon, selected?.series_id);
+  const history = usePriceHistory(crop, location, 90, selected?.series_id, selected?.last_observation_date);
   const model = forecast.isError ? undefined : forecast.data;
   const prices = history.isError ? undefined : history.data;
   const latest = prices?.prices.findLast(p => p.modal_price != null);
@@ -33,17 +33,9 @@ export default function PredictionSection() {
           {/* Input panel */}
           <div className="lg:col-span-2 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-slate-800 dark:to-slate-900 rounded-2xl border border-green-100 dark:border-slate-700 p-6 space-y-5">
             <h3 className="font-bold text-gray-900 dark:text-white text-lg">Try a Prediction</h3>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1.5">Crop Type</label>
-              <select value={crop} onChange={e => setCrop(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-green-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-800 dark:text-white text-sm focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none">
-                {crops.map(c => <option key={c}>{c}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1.5">Location (Mandi)</label>
-              <select value={location} onChange={e => setLocation(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-green-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-800 dark:text-white text-sm focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none">
-                {locations.map(l => <option key={l}>{l}</option>)}
-              </select>
+            <MarketStatus query={query} action="Market list" empty={!items.length ? "No markets with observed data." : undefined} />
+            <div className="grid gap-3">
+              {selected && <MarketChoices items={items} selected={selected} onSelect={m => select(m.series_id)} />}
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-slate-300 mb-1.5">Forecast Horizon</label>
@@ -66,11 +58,11 @@ export default function PredictionSection() {
           </div>
           <div className="lg:col-span-3 rounded-2xl bg-slate-900 p-4 text-slate-100 space-y-3">
             <MarketStatus query={history} action="Price history"
-              empty={!latest ? "No historical data for this market." : undefined}
+              empty={selected && !latest ? "No historical data for this market." : undefined}
               stale={latest && historyIsStale(latest.date)
                 ? "Stale history. Last reported " + latest.date : undefined} />
             {(latest || model || history.isLoading || forecast.isLoading) &&
-              <ForecastChart crop={CROPS.find(c => c.name === crop)!} forecast={model}
+              <ForecastChart crop={CROPS.find(c => c.name === crop) ?? { name: crop, emoji: "🌿" }} forecast={model}
                 history={prices} isLoading={!model && !latest} />}
           </div>
         </div>
