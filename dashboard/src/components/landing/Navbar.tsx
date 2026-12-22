@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 import { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Menu, X, User, LogOut, LayoutDashboard, Settings, Sun, Moon } from "lucide-react";
@@ -19,7 +20,7 @@ export default function Navbar() {
     { label: "How It Works", href: "/#how-it-works" },
     { label: "Predictions", href: "/#predictions" },
     { label: "Dashboard", href: "/#dashboard-preview" },
-    { label: "Testimonials", href: "/#testimonials" },
+    { label: "Data guide", href: "/#data-guide" },
   ];
 
   // Close profile dropdown when clicking outside
@@ -45,7 +46,7 @@ export default function Navbar() {
       <div className="max-w-7xl mx-auto flex items-center justify-between px-4 sm:px-6 h-20">
         {/* Logo */}
         <button onClick={() => router.push("/")} className="flex items-center gap-2 text-green-700 dark:text-green-400 font-bold text-xl hover:opacity-80 transition-opacity">
-          <img src="/logo.png" alt="AgriPrice Sentinel" className="h-16 w-auto" />
+          <Image width={96} height={96} src="/logo.png" alt="AgriPrice Sentinel" className="h-16 w-auto" />
           <span className="hidden sm:inline">AgriPrice Sentinel</span>
         </button>
 
@@ -82,7 +83,7 @@ export default function Navbar() {
                 </span>
                 <div className="w-8 h-8 rounded-full bg-green-100 dark:bg-green-900/50 flex items-center justify-center text-green-700 dark:text-green-400">
                   {user?.avatar ? (
-                    <img src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                    <Image unoptimized width={80} height={80} src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" />
                   ) : (
                     <User className="w-4 h-4" />
                   )}
@@ -94,7 +95,7 @@ export default function Navbar() {
                 <div className="absolute right-0 mt-2 w-56 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-gray-100 dark:border-slate-700 overflow-hidden py-1 animate-in fade-in slide-in-from-top-2">
                   <div className="px-4 py-3 border-b border-gray-50 dark:border-slate-700 flex items-center gap-3">
                     <div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/50 flex items-center justify-center text-green-700 dark:text-green-400 shrink-0">
-                      {user?.avatar ? <img src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" /> : <User className="w-5 h-5" />}
+                      {user?.avatar ? <Image unoptimized width={80} height={80} src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" /> : <User className="w-5 h-5" />}
                     </div>
                     <div className="overflow-hidden">
                       <p className="text-sm font-bold text-gray-900 dark:text-white truncate">{user?.full_name || "Guest User"}</p>
@@ -148,7 +149,7 @@ export default function Navbar() {
           {isLoggedIn && user ? (
             <div className="px-2 py-3 border-b border-green-50 dark:border-slate-800 mb-2 flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-green-100 dark:bg-green-900/50 flex items-center justify-center text-green-700 dark:text-green-400">
-                {user.avatar ? <img src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" /> : <User className="w-5 h-5" />}
+                {user.avatar ? <Image unoptimized width={80} height={80} src={user.avatar} alt="Profile" className="w-full h-full rounded-full object-cover" /> : <User className="w-5 h-5" />}
               </div>
               <div>
                 <p className="text-sm font-bold text-gray-900 dark:text-white">{user.full_name || "Guest User"}</p>

@@ -9,12 +9,12 @@ import {
 import type { ForecastResponse, PriceHistoryResponse } from "@/lib/api";
 import type { CropInfo } from "@/lib/crops";
 import EmptyState from "@/components/EmptyState";
-import ModelStatsChip from "@/components/ModelStatsChip";
+
 
 interface ForecastChartProps {
   forecast: ForecastResponse | undefined;
   history: PriceHistoryResponse | undefined;
-  crop: CropInfo;
+  crop: Pick<CropInfo, "name" | "emoji"> & Partial<CropInfo>;
   isLoading: boolean;
 }
 
@@ -30,18 +30,22 @@ const MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct"
 
 function formatDate(dateStr: string): string {
   const d = new Date(dateStr);
-  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
+  return `${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]}`;
 }
 
 /* ── Custom Tooltip ────────────────────────────────────────────────────────── */
-function ChartTooltip({ active, payload, label }: any) {
+function ChartTooltip({ active, payload, label }: {
+  active?: boolean;
+  label?: string | number;
+  payload?: { dataKey: string; value: number }[];
+}) {
   if (!active || !payload?.length) return null;
 
   const dateLabel = formatDate(String(label));
-  const historical = payload.find((p: any) => p.dataKey === "historical");
-  const predicted = payload.find((p: any) => p.dataKey === "predicted");
-  const upper = payload.find((p: any) => p.dataKey === "upper");
-  const lower = payload.find((p: any) => p.dataKey === "lower");
+  const historical = payload.find((p) => p.dataKey === "historical");
+  const predicted = payload.find((p) => p.dataKey === "predicted");
+  const upper = payload.find((p) => p.dataKey === "upper");
+  const lower = payload.find((p) => p.dataKey === "lower");
 
   const fmt = (v: number) => `₹${v.toLocaleString("en-IN")}`;
 
@@ -83,23 +87,23 @@ function ChartTooltip({ active, payload, label }: any) {
 
 /* ── Main Component ────────────────────────────────────────────────────────── */
 export default function ForecastChart({ forecast, history, crop, isLoading }: ForecastChartProps) {
-  if (isLoading) {
-    return (
-      <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse flex flex-col items-center justify-center gap-3">
-        <div className="w-10 h-10 rounded-full border-4 border-slate-700 border-t-emerald-500 animate-spin" />
-        <div className="text-slate-500 text-sm">Loading forecast chart…</div>
-      </div>
-    );
-  }
-
   const data: ChartPoint[] = useMemo(() => {
     const dataMap = new Map<string, ChartPoint>();
 
     // Historical prices
     if (history?.prices) {
-      const recent = history.prices.slice(-90);
-      for (const p of recent) {
+      let previous: number | undefined;
+      for (const p of history.prices) {
         if (p.modal_price != null) {
+          // Leave gaps in the calendar. Empty slots have no tooltip or price.
+          const current = Date.parse(p.date);
+          if (previous != null && current - previous <= 3650 * 86400000) {
+            for (let day = previous + 86400000; day < current; day += 86400000) {
+              const date = new Date(day).toISOString().slice(0, 10);
+              dataMap.set(date, { date });
+            }
+          }
+          previous = current;
           dataMap.set(p.date, { date: p.date, historical: p.modal_price });
         }
       }
@@ -107,22 +111,6 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
 
     // Forecast prices
     if (forecast?.forecast && forecast.forecast.length > 0) {
-      const histEntries = Array.from(dataMap.values());
-      const lastHist = histEntries.length > 0 ? histEntries[histEntries.length - 1] : undefined;
-
-      if (lastHist?.historical !== undefined) {
-        const bridgeDate = lastHist.date;
-        const existing = dataMap.get(bridgeDate);
-        dataMap.set(bridgeDate, {
-          ...existing,
-          date: bridgeDate,
-          historical: lastHist.historical,
-          predicted: lastHist.historical,
-          upper: lastHist.historical,
-          lower: lastHist.historical,
-        });
-      }
-
       for (const f of forecast.forecast) {
         const existing = dataMap.get(f.date);
         dataMap.set(f.date, {
@@ -140,6 +128,15 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
     );
   }, [history, forecast]);
 
+  if (isLoading) {
+    return (
+      <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse flex flex-col items-center justify-center gap-3">
+        <div className="w-10 h-10 rounded-full border-4 border-slate-700 border-t-emerald-500 animate-spin" />
+        <div className="text-slate-500 text-sm">Loading forecast chart…</div>
+      </div>
+    );
+  }
+
   // Empty state: no data at all
   if (data.length === 0) {
     return (
@@ -154,42 +151,43 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
     );
   }
 
-  const mspValue = forecast?.msp ?? crop.msp;
+  const mspValue = forecast?.msp;
 
   // Seasonal annotations
   const seasonLabel = crop.season === "rabi" ? "Rabi" : crop.season === "kharif" ? "Kharif" : "Year-round";
-  const harvestMonth = MONTH_NAMES[crop.harvestMonth];
+  const harvestMonth = crop.harvestMonth == null ? null : MONTH_NAMES[crop.harvestMonth];
 
   return (
     <div className="bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-4 sm:p-6">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-4 gap-2">
         <div>
           <h2 className="text-lg font-semibold text-white">
-            {crop.emoji} {crop.name} Price Forecast
+            {crop.emoji} {crop.name} {forecast ? "Price Forecast" : "Price History"}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Historical (90d) + {forecast?.horizon_days ?? 30}-day forecast • {seasonLabel} crop • Harvest: {harvestMonth}
+            {forecast ? `${forecast.horizon_days}-day forecast` : "Historical prices"}{harvestMonth && ` • ${seasonLabel} crop • Harvest ${harvestMonth}`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+          {history?.prices.some(p => p.modal_price != null) && (
           <span className="flex items-center gap-1.5">
-            <span className="w-3 h-0.5 bg-blue-400 rounded" /> Historical
+            <span className="w-3 h-0.5 bg-blue-400 rounded" /> Observed · gaps indicate days without reports
           </span>
+          )}
+          {forecast && <>
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-emerald-400 rounded" /> Forecast
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-5 h-3 rounded bg-emerald-500/20 border border-emerald-500/30" /> 95% CI
           </span>
+          </>}
+          {mspValue != null && (
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-0.5 bg-amber-400 rounded border-dashed" /> MSP
           </span>
+          )}
         </div>
-      </div>
-
-      {/* Model Performance Chip (TASK 13) */}
-      <div className="mb-3 overflow-x-auto">
-        <ModelStatsChip />
       </div>
 
       <ResponsiveContainer width="100%" height={350} minHeight={1}>
@@ -226,7 +224,7 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
           <Tooltip content={<ChartTooltip />} />
 
           {/* MSP reference line */}
-          <ReferenceLine
+          {mspValue != null && <ReferenceLine
             y={mspValue}
             stroke="#f59e0b"
             strokeDasharray="6 3"
@@ -237,7 +235,7 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
               fontSize: 11,
               position: "insideTopRight",
             }}
-          />
+          />}
 
           {/* ═══ Confidence Band ═══
                Render upper_bound as a filled area, then lower_bound as a filled
@@ -272,7 +270,7 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
             dataKey="historical"
             stroke="none"
             fill="url(#gradHistorical)"
-            connectNulls
+            connectNulls={false}
             isAnimationActive={true}
             animationDuration={600}
           />
@@ -281,8 +279,8 @@ export default function ForecastChart({ forecast, history, crop, isLoading }: Fo
             dataKey="historical"
             stroke="#3b82f6"
             strokeWidth={2}
-            dot={false}
-            connectNulls
+            dot={{ r: 1.6, fill: "#3b82f6" }}
+            connectNulls={false}
             isAnimationActive={true}
             animationDuration={600}
           />

@@ -1,8 +1,10 @@
 // src/components/AlertForm.tsx — Farmer alert configuration with Zod + WhatsApp preview
 "use client";
 
-import { useState, useEffect } from "react";
-import { useForm } from "react-hook-form";
+import { useState, useRef } from "react";
+import Link from "next/link";
+import { useAuth } from "@/lib/auth-context";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 
@@ -11,35 +13,27 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
-import { CheckCircle2, XCircle } from "lucide-react";
+
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 
-import { useSubscribeAlert } from "@/lib/api";
-import { CROPS, STATES, getDistricts, getMandis } from "@/lib/crops";
+import { requestError, useMarkets, useSubscribeAlert, type MarketSeries } from "@/lib/api";
+import { CROPS } from "@/lib/crops";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ZOD SCHEMA
 // ═══════════════════════════════════════════════════════════════════════════════
 const alertSchema = z.object({
-  phone: z
-    .string()
-    .min(10, "Enter a valid 10-digit mobile number")
-    .max(10, "Enter a valid 10-digit mobile number")
-    .regex(/^[6-9]\d{9}$/, "Must start with 6-9 and be 10 digits"),
   language: z.enum(["Hindi", "Punjabi", "Telugu", "Marathi", "Tamil"]),
   crops: z.array(z.string()).min(1, "Select at least one crop"),
   state: z.string().min(1, "Select a state"),
   district: z.string().min(1, "Select a district"),
   mandi: z.string().min(1, "Select a mandi"),
-  threshold: z.coerce
-    .number()
+  threshold: z
+    .number({ error: "Enter a price" })
     .positive("Price must be positive")
-    .min(100, "Minimum ₹100")
-    .max(50000, "Maximum ₹50,000"),
-  frequency: z.enum(["daily", "weekly", "threshold"]),
+    .max(1_000_000, "Maximum ₹10,00,000"),
 });
 
 type AlertFormData = z.infer<typeof alertSchema>;
@@ -52,115 +46,130 @@ const LANGUAGES = [
   { value: "Tamil",   label: "🇮🇳 தமிழ் (Tamil)" },
 ];
 
-const FREQUENCIES = [
-  { value: "daily",     label: "📅 Daily Summary",         desc: "Every morning at 7 AM" },
-  { value: "weekly",    label: "📆 Weekly Digest",          desc: "Every Monday morning" },
-  { value: "threshold", label: "🔔 When Threshold Crossed", desc: "Instant notification" },
-];
-
 const WHATSAPP_TEMPLATES: Record<string, (crop: string, price: number, mandi: string) => string> = {
   Hindi: (crop, price, mandi) =>
     `🌾 *AgriPrice Alert*\n\n` +
     `नमस्ते किसान भाई! 🙏\n\n` +
     `📊 *${crop}* का भाव *${mandi}* मंडी में\n` +
     `💰 ₹${price.toLocaleString("en-IN")}/क्विंटल से ऊपर पहुँच गया है!\n\n` +
-    `📈 आज का भाव: ₹${(price + 120).toLocaleString("en-IN")}/क्विंटल\n` +
-    `🏛️ MSP: ₹${price > 2000 ? "2,275" : "2,090"}/क्विंटल\n\n` +
-    `✅ *सलाह: बेचने का अच्छा समय है*\n\n` +
     `— AgriPrice Sentinel`,
   Punjabi: (crop, price, mandi) =>
     `🌾 *AgriPrice Alert*\n\n` +
     `ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਕਿਸਾਨ ਵੀਰ! 🙏\n\n` +
     `📊 *${crop}* ਦਾ ਭਾਅ *${mandi}* ਮੰਡੀ ਵਿੱਚ\n` +
     `💰 ₹${price.toLocaleString("en-IN")}/ਕੁਇੰਟਲ ਤੋਂ ਉੱਪਰ ਪਹੁੰਚ ਗਿਆ!\n\n` +
-    `✅ *ਸਲਾਹ: ਵੇਚਣ ਦਾ ਵਧੀਆ ਸਮਾਂ ਹੈ*\n\n` +
     `— AgriPrice Sentinel`,
   Telugu: (crop, price, mandi) =>
     `🌾 *AgriPrice Alert*\n\n` +
     `నమస్కారం రైతు సోదరా! 🙏\n\n` +
     `📊 *${crop}* ధర *${mandi}* మండిలో\n` +
     `💰 ₹${price.toLocaleString("en-IN")}/క్వింటల్ దాటింది!\n\n` +
-    `✅ *సలహా: అమ్మకానికి మంచి సమయం*\n\n` +
     `— AgriPrice Sentinel`,
   Marathi: (crop, price, mandi) =>
     `🌾 *AgriPrice Alert*\n\n` +
     `नमस्कार शेतकरी बांधवा! 🙏\n\n` +
     `📊 *${crop}* चा भाव *${mandi}* बाजारात\n` +
     `💰 ₹${price.toLocaleString("en-IN")}/क्विंटल वर पोहोचला!\n\n` +
-    `✅ *सल्ला: विकण्याची चांगली वेळ*\n\n` +
     `— AgriPrice Sentinel`,
   Tamil: (crop, price, mandi) =>
     `🌾 *AgriPrice Alert*\n\n` +
     `வணக்கம் விவசாயி! 🙏\n\n` +
     `📊 *${crop}* விலை *${mandi}* சந்தையில்\n` +
     `💰 ₹${price.toLocaleString("en-IN")}/குவிண்டால் தாண்டியது!\n\n` +
-    `✅ *ஆலோசனை: விற்பதற்கு நல்ல நேரம்*\n\n` +
     `— AgriPrice Sentinel`,
 };
-
-const PHONE_REGEX = /^[6-9]\d{9}$/;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // COMPONENT
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function AlertForm() {
-  const [mounted, setMounted] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const catalog = useMarkets();
+  const items = catalog.data ?? [];
+  // Existing subscriptions only store crop + mandi. Never collapse two districts or grades.
+  const counts = new Map<string, number>();
+  const pair = (m: MarketSeries) => JSON.stringify([m.crop, m.mandi]).toLowerCase();
+  for (const item of items) counts.set(pair(item), (counts.get(pair(item)) ?? 0) + 1);
+  const eligible = items.filter(m => counts.get(pair(m)) === 1);
+  if (!eligible.length) return (
+    <div className="space-y-3 text-sm text-slate-300">
+      <p>{catalog.isLoading ? "Loading markets…" : "No uniquely identifiable markets available for alerts."}</p>
+      {catalog.isError && <button onClick={() => void catalog.refetch()} className="underline">Retry alert markets</button>}
+      <Button disabled>Subscribe to Alerts</Button>
+    </div>
+  );
+  return <MarketAlertForm markets={eligible} />;
+}
+
+function MarketAlertForm({ markets }: { markets: MarketSeries[] }) {
+  const STATES = [...new Set(markets.map(m => m.state))];
+  const getDistricts = (state: string) => [...new Set(markets.filter(m => m.state === state).map(m => m.district))];
+  const getMandis = (state: string, district: string) => [...new Set(markets.filter(m =>
+    m.state === state && m.district === district).map(m => m.mandi))];
+  const { user, token, isDemo } = useAuth();
+  const [failure, setFailure] = useState("");
+  const submitting = useRef(false);
+  const confirmed = useRef(new Set<string>());
+  const [submittedFor, setSubmittedFor] = useState<string | null>(null);
   const [selectedState, setSelectedState] = useState(STATES[0]);
   const [selectedDistrict, setSelectedDistrict] = useState(getDistricts(STATES[0])[0]);
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-  
   const subscribeMutation = useSubscribeAlert();
 
   const {
     register,
     handleSubmit,
-    watch,
+    control,
     setValue,
-    formState: { errors },
+    formState: { errors, isSubmitting },
   } = useForm<AlertFormData>({
-    resolver: zodResolver(alertSchema) as any,
+    resolver: zodResolver(alertSchema),
     defaultValues: {
-      phone: "",
       language: "Hindi",
       crops: [],
       state: STATES[0],
       district: getDistricts(STATES[0])[0],
       mandi: getMandis(STATES[0], getDistricts(STATES[0])[0])[0],
-      threshold: 2400,
-      frequency: "threshold",
     },
   });
 
-  const watchAll = watch();
+  const watchAll = useWatch({ control });
   const districts = getDistricts(selectedState);
   const mandis = getMandis(selectedState, selectedDistrict);
 
-  // WhatsApp preview text
-  const previewCrop = watchAll.crops?.[0] || "Wheat";
-  const previewTemplate = WHATSAPP_TEMPLATES[watchAll.language || "Hindi"];
-  const previewMsg = previewTemplate
-    ? previewTemplate(previewCrop, watchAll.threshold || 2400, watchAll.mandi || "Mandi")
-    : "";
+  const available = markets.filter(m => m.state === selectedState && m.district === selectedDistrict && m.mandi === watchAll.mandi);
 
-  // ── Submit handler ────────────────────────────────────────────────────
+  // WhatsApp preview text
+  const previewCrop = watchAll.crops?.[0];
+  const previewMsg = previewCrop && watchAll.threshold && watchAll.mandi
+    ? WHATSAPP_TEMPLATES[watchAll.language || "Hindi"](previewCrop, watchAll.threshold, watchAll.mandi)
+    : "Select a crop and enter a threshold to preview the message.";
+
   const onSubmit = async (data: AlertFormData) => {
+    if (submitting.current || !token || !user || isDemo) return;
+    if (data.crops.some(crop => !available.some(m => m.crop === crop))) {
+      setFailure("The selected market changed. Choose a listed crop.");
+      return;
+    }
+    submitting.current = true;
+    setFailure("");
+    const saved: string[] = [];
     try {
-      // Submit one subscription per crop
       for (const crop of data.crops) {
-        await subscribeMutation.mutateAsync({
-          crop,
-          mandi: data.mandi,
-          threshold_price: data.threshold,
-        });
+        const payload = { crop, mandi: data.mandi, threshold_price: data.threshold };
+        // A retry after partial success must only post the outstanding crops.
+        const key = JSON.stringify([user.phone, payload]);
+        if (!confirmed.current.has(key)) {
+          await subscribeMutation.mutateAsync({ payload, token });
+          confirmed.current.add(key);
+        }
+        saved.push(crop);
       }
-      setSubmitted(true);
-    } catch {
-      // Graceful fallback for demo
-      setSubmitted(true);
+      setSubmittedFor(user.phone);
+    } catch (error) {
+      const partial = saved.length ? `Saved ${saved.join(", ")}. ` : "";
+      setFailure(partial + `${data.crops[saved.length]} was not confirmed. ` + requestError(error, "Subscription"));
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -173,27 +182,19 @@ export default function AlertForm() {
     setValue("crops", next, { shouldValidate: true });
   };
 
-  if (!mounted) {
-    return (
-      <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-5 gap-6">
-        <div className="lg:col-span-3 h-[600px] w-full animate-pulse bg-slate-800/40 rounded-xl border border-slate-700/50" />
-        <div className="lg:col-span-2 h-[400px] w-full animate-pulse bg-slate-800/40 rounded-xl border border-slate-700/50" />
-      </div>
-    );
-  }
-
-  if (submitted) {
+  const canSubscribe = !!token && !!user && !isDemo;
+  if (canSubscribe && submittedFor === user.phone) {
     return (
       <Card className="bg-slate-800/60 border-emerald-500/30 max-w-2xl mx-auto">
         <CardContent className="pt-8 pb-8 text-center">
           <div className="text-5xl mb-4">✅</div>
-          <h3 className="text-2xl font-bold text-white mb-2">Alert Configured!</h3>
+          <h3 className="text-2xl font-bold text-white mb-2">Subscription saved</h3>
           <p className="text-slate-400 mb-4">
-            You&apos;ll receive WhatsApp alerts on <span className="text-emerald-400 font-semibold">+91 {watchAll.phone}</span> for{" "}
+            Your account now has a price threshold for{" "}
             <span className="text-white font-semibold">{watchAll.crops?.join(", ")}</span> at{" "}
-            <span className="text-white font-semibold">{watchAll.mandi}</span>
+            <span className="text-white font-semibold">{watchAll.mandi}</span>. Delivery has not been confirmed.
           </p>
-          <Button onClick={() => setSubmitted(false)} variant="outline" className="border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10">
+          <Button onClick={() => setSubmittedFor(null)} variant="outline" className="border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10">
             Configure Another Alert
           </Button>
         </CardContent>
@@ -210,51 +211,27 @@ export default function AlertForm() {
             🔔 Configure Price Alerts
           </CardTitle>
           <CardDescription className="text-slate-400">
-            Get WhatsApp notifications when crop prices cross your threshold
+            Save a threshold for your account. Delivery depends on the alert service.
           </CardDescription>
         </CardHeader>
 
         <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
-            {/* Mobile Number with live validation */}
-            <div className="space-y-1.5">
-              <Label htmlFor="phone" className="text-slate-300 text-sm">Mobile Number</Label>
-              <div className="flex relative">
-                <span className="inline-flex items-center px-3 text-sm text-slate-400 bg-slate-900 border border-r-0 border-slate-600/50 rounded-l-md">
-                  +91
-                </span>
-                <Input
-                  id="phone"
-                  placeholder="9876543210"
-                  maxLength={10}
-                  className={`rounded-l-none bg-slate-900/80 text-white placeholder:text-slate-500 pr-10 transition-colors ${
-                    watchAll.phone && watchAll.phone.length > 0
-                      ? PHONE_REGEX.test(watchAll.phone)
-                        ? "border-emerald-500/50 focus:ring-emerald-500"
-                        : "border-red-500/50 focus:ring-red-500"
-                      : "border-slate-600/50"
-                  }`}
-                  {...register("phone")}
-                />
-                {/* Validation indicator */}
-                {watchAll.phone && watchAll.phone.length > 0 && (
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2">
-                    {PHONE_REGEX.test(watchAll.phone)
-                      ? <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      : <XCircle className="w-4 h-4 text-red-400" />
-                    }
-                  </span>
-                )}
-              </div>
-              {errors.phone && <p className="text-red-400 text-xs">{errors.phone.message}</p>}
-              {watchAll.phone && watchAll.phone.length > 0 && !PHONE_REGEX.test(watchAll.phone) && !errors.phone && (
-                <p className="text-red-400/70 text-xs">Must be 10 digits starting with 6-9</p>
-              )}
-            </div>
-
+          <form onSubmit={event => {
+            if (submitting.current) event.preventDefault();
+            else void handleSubmit(onSubmit)(event);
+          }} className="space-y-5">
+            {canSubscribe ? (
+              <p className="text-sm text-slate-300">Account phone ending in {user.phone.slice(-4)}</p>
+            ) : (
+              <p className="text-sm text-amber-300">
+                {isDemo && "Preview only. "}
+                <Link href="/login" className="underline">Sign in</Link> to subscribe to alerts.
+              </p>
+            )}
+            <fieldset disabled={isSubmitting} className="space-y-5 min-w-0">
             {/* Language */}
             <div className="space-y-1.5">
-              <Label className="text-slate-300 text-sm">Language Preference</Label>
+              <Label className="text-slate-300 text-sm">Preview language only</Label>
               <Select
                 value={watchAll.language}
                 onValueChange={(v) => setValue("language", v as AlertFormData["language"])}
@@ -278,11 +255,13 @@ export default function AlertForm() {
                 Crops <span className="text-slate-500">(select multiple)</span>
               </Label>
               <div className="grid grid-cols-4 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
-                {CROPS.map((crop) => {
+                {available.map(market => {
+                  const crop = CROPS.find(c => c.name === market.crop) ?? { name: market.crop, emoji: "🌿" };
                   const selected = watchAll.crops?.includes(crop.name);
                   return (
                     <button
                       key={crop.name}
+                      aria-pressed={!!selected}
                       type="button"
                       onClick={() => toggleCrop(crop.name)}
                       className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
@@ -322,6 +301,7 @@ export default function AlertForm() {
                     setSelectedDistrict(d);
                     setValue("state", v);
                     setValue("district", d);
+                    setValue("crops", []);
                     setValue("mandi", getMandis(v, d)[0]);
                   }}
                 >
@@ -344,6 +324,7 @@ export default function AlertForm() {
                     if (!v) return;
                     setSelectedDistrict(v);
                     setValue("district", v);
+                    setValue("crops", []);
                     setValue("mandi", getMandis(selectedState, v)[0]);
                   }}
                 >
@@ -362,7 +343,7 @@ export default function AlertForm() {
                 <Label className="text-slate-300 text-sm">Mandi</Label>
                 <Select
                   value={watchAll.mandi}
-                  onValueChange={(v) => { if (v) setValue("mandi", v); }}
+                  onValueChange={(v) => { if (v) { setValue("crops", []); setValue("mandi", v); } }}
                 >
                   <SelectTrigger className="bg-slate-900/80 border-slate-600/50 text-white text-xs">
                     <SelectValue />
@@ -390,48 +371,26 @@ export default function AlertForm() {
                   <Input
                     id="threshold"
                     type="number"
+                    step="any"
                     className="w-32 rounded-l-none bg-slate-900/80 border-slate-600/50 text-white"
-                    {...register("threshold")}
+                    {...register("threshold", { valueAsNumber: true })}
                   />
                 </div>
               </div>
               {errors.threshold && <p className="text-red-400 text-xs">{errors.threshold.message}</p>}
             </div>
 
-            {/* Frequency */}
-            <div className="space-y-1.5">
-              <Label className="text-slate-300 text-sm">Alert Frequency</Label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {FREQUENCIES.map((freq) => {
-                  const isSelected = watchAll.frequency === freq.value;
-                  return (
-                    <button
-                      key={freq.value}
-                      type="button"
-                      onClick={() => setValue("frequency", freq.value as AlertFormData["frequency"])}
-                      className={`text-left p-3 rounded-xl border transition-all ${
-                        isSelected
-                          ? "bg-emerald-500/10 border-emerald-500/40 ring-1 ring-emerald-500/20"
-                          : "bg-slate-900/60 border-slate-600/30 hover:border-slate-500/50"
-                      }`}
-                    >
-                      <div className={`text-sm font-medium ${isSelected ? "text-emerald-300" : "text-slate-300"}`}>
-                        {freq.label}
-                      </div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">{freq.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+            </fieldset>
+            {failure && <p role="alert" className="text-sm text-red-300">
+              {failure} <Link href="/login" className="underline">Sign in</Link>
+            </p>}
             {/* Submit */}
             <Button
               type="submit"
-              disabled={subscribeMutation.isPending}
+              disabled={isSubmitting || !canSubscribe}
               className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-5 text-base shadow-lg shadow-emerald-500/20"
             >
-              {subscribeMutation.isPending ? (
+              {isSubmitting ? (
                 <span className="flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                   Subscribing…
@@ -452,7 +411,7 @@ export default function AlertForm() {
             WhatsApp Preview
           </CardTitle>
           <CardDescription className="text-slate-500 text-xs">
-            This is what your alert will look like
+            Example only. Language selection affects this preview.
           </CardDescription>
         </CardHeader>
 
@@ -466,7 +425,7 @@ export default function AlertForm() {
               </div>
               <div>
                 <div className="text-sm font-medium text-white">AgriPrice Sentinel</div>
-                <div className="text-[10px] text-emerald-400">online</div>
+                <div className="text-[10px] text-emerald-400">Preview</div>
               </div>
             </div>
 
@@ -481,7 +440,7 @@ export default function AlertForm() {
                 </div>
                 <div className="text-right mt-1">
                   <span className="text-[9px] text-emerald-200/40">
-                    {new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} ✓✓
+                    Preview only
                   </span>
                 </div>
               </div>
@@ -492,15 +451,15 @@ export default function AlertForm() {
           <div className="mt-3 space-y-1.5">
             <div className="flex items-center gap-2 text-[10px] text-slate-500">
               <span className="w-1 h-1 bg-emerald-500 rounded-full" />
-              Messages sent via WhatsApp Business API
+              Only the crop, mandi and price threshold are saved.
             </div>
             <div className="flex items-center gap-2 text-[10px] text-slate-500">
               <span className="w-1 h-1 bg-emerald-500 rounded-full" />
-              Language: {watchAll.language || "Hindi"} • Frequency: {FREQUENCIES.find(f => f.value === watchAll.frequency)?.label || ""}
+              Preview language {watchAll.language || "Hindi"}
             </div>
             <div className="flex items-center gap-2 text-[10px] text-slate-500">
               <span className="w-1 h-1 bg-emerald-500 rounded-full" />
-              Reply STOP to unsubscribe anytime
+              The alert service currently uses English.
             </div>
           </div>
         </CardContent>

@@ -1,126 +1,52 @@
-from __future__ import annotations
-
+"""Observed prices only. Resolve an exact series independently for each subscription."""
 import asyncio
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Dict, List
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
-from app.api.deps import cache_get
-from app.database import RawPrice
-from app.services.forecast_service import FORECAST_CACHE_PREFIX
+from app.database import RawPrice, AsyncSessionLocal
+from app.market_data import today, freshness
+from app.repositories.market_repository import resolve_series, AmbiguousMarket
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/ws", tags=["WebSockets"])
-
-# Validation patterns — same rules as CropPath / MandiPath in schemas.py
-_CROP_RE = re.compile(r"^[a-zA-Z][a-zA-Z \-]{0,49}$")
-_MANDI_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 \-\.]{0,99}$")
-
-
-class ConnectionManager:
-    def __init__(self):
-        self.active_connections: Dict[str, List[WebSocket]] = {}
-
-    async def connect(self, websocket: WebSocket, key: str):
-        await websocket.accept()
-        if key not in self.active_connections:
-            self.active_connections[key] = []
-        self.active_connections[key].append(websocket)
-
-    def disconnect(self, websocket: WebSocket, key: str):
-        if key in self.active_connections and websocket in self.active_connections[key]:
-            self.active_connections[key].remove(websocket)
-            if not self.active_connections[key]:
-                del self.active_connections[key]
-
-    async def broadcast(self, message: dict, key: str):
-        if key in self.active_connections:
-            for connection in self.active_connections[key]:
-                try:
-                    await connection.send_json(message)
-                except Exception:
-                    pass
-
-
-manager = ConnectionManager()
-
-
-def _is_model_forecast(payload: dict | None) -> bool:
-    return bool(payload) and payload.get("forecast_source") == "model"
 
 
 @router.websocket("/prices/{crop}/{mandi}")
-async def websocket_endpoint(websocket: WebSocket, crop: str, mandi: str):
-    # ── Validate path params before accepting ────────────────────────────
-    if not _CROP_RE.match(crop) or not _MANDI_RE.match(mandi):
-        await websocket.close(code=1008, reason="Invalid crop or mandi name")
+async def websocket_endpoint(websocket: WebSocket, crop: str, mandi: str, series_id: str | None = None):
+    if (not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9 ().,\-]{0,49}", crop) or
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ().,\-]{0,99}", mandi) or
+            (series_id is not None and not re.fullmatch("[a-f0-9]{64}", series_id))):
+        await websocket.close(code=1008)
         return
-    key = f"{crop.lower()}:{mandi.lower()}"
-    await manager.connect(websocket, key)
-
-    cache_key = f"{FORECAST_CACHE_PREFIX}:{crop.lower()}:{mandi.lower()}:30"
-    forecast_data = await cache_get(cache_key)
-    if not _is_model_forecast(forecast_data):
-        forecast_data = None
-
-    if forecast_data:
-        try:
-            await websocket.send_json(forecast_data)
-        except WebSocketDisconnect:
-            manager.disconnect(websocket, key)
-            return
-
-    previous_price = forecast_data.get("current_price") if forecast_data else None
-
+    await websocket.accept()
+    previous = None
     try:
         while True:
-            await asyncio.sleep(60)
-
-            from app.database import AsyncSessionLocal
-
+            async with AsyncSessionLocal() as db:
+                key = await resolve_series(db, crop, mandi, series_id=series_id)
+                if not key:
+                    await websocket.close(code=1008, reason="Market unavailable")
+                    return
+                row = await db.scalar(select(RawPrice).where(RawPrice.series_id == key,
+                    RawPrice.fetch_date <= today()).order_by(RawPrice.fetch_date.desc()).limit(1))
+                if row and (row.fetch_date, row.modal_price) != previous:
+                    await websocket.send_json({
+                        "crop": crop, "mandi": mandi, "series_id": key, "source": row.source,
+                        "observation_date": row.fetch_date.isoformat(), "freshness": freshness(row.fetch_date),
+                        "modal_price": row.modal_price, "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "change_pct": (row.modal_price / previous[1] - 1) * 100 if previous else None,
+                    })
+                    previous = row.fetch_date, row.modal_price
             try:
-                async with AsyncSessionLocal() as db:
-                    stmt = (
-                        select(RawPrice)
-                        .where(RawPrice.crop.ilike(crop))
-                        .where(RawPrice.raw_data["market_name"].astext.ilike(mandi))
-                        .order_by(desc(RawPrice.fetch_date))
-                        .limit(1)
-                    )
-                    result = await db.execute(stmt)
-                    last_row = result.scalars().first()
-
-                    if last_row and last_row.raw_data and last_row.raw_data.get("modal_price"):
-                        current_price = float(last_row.raw_data["modal_price"])
-
-                        change_pct = 0.0
-                        if previous_price is not None and previous_price > 0:
-                            change_pct = ((current_price - previous_price) / previous_price) * 100
-
-                        fresh_forecast = await cache_get(cache_key)
-                        if not _is_model_forecast(fresh_forecast):
-                            fresh_forecast = None
-                        recommendation = fresh_forecast.get("recommendation", "HOLD") if fresh_forecast else "HOLD"
-
-                        if current_price != previous_price:
-                            payload = {
-                                "crop": crop,
-                                "mandi": mandi,
-                                "modal_price": current_price,
-                                "change_pct": round(change_pct, 2),
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
-                                "recommendation": recommendation,
-                            }
-                            await manager.broadcast(payload, key)
-                            previous_price = current_price
-            except Exception as exc:
-                logger.error(f"WS DB query error for {key}: {exc}")
-
+                if (await asyncio.wait_for(websocket.receive(), timeout=60))["type"] == "websocket.disconnect":
+                    return
+            except asyncio.TimeoutError:
+                continue
+    except AmbiguousMarket:
+        await websocket.close(code=1008, reason="Select an exact market series")
     except WebSocketDisconnect:
-        manager.disconnect(websocket, key)
+        return

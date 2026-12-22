@@ -1,36 +1,32 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AgriPrice Sentinel dashboard
 
-## Getting Started
+Run these commands from `dashboard/` with Node.js and npm.
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```sh
+npm ci
+npm run typecheck
+npm run lint -- --max-warnings 0
+npm run build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Use `npm run dev` on port 3001 for development. The build uses Next.js Google Fonts and needs network access to the font service. After building, `npm start` runs the production server on port 3000 by default.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Backend connection
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Set the public variables from the root `.env.example` in `dashboard/.env.local` or the frontend **build** environment. Rebuild after changing them. Only public addresses belong in the browser bundle.
 
-## Learn More
+- `NEXT_PUBLIC_API_URL` is the REST base without `/api/v1`. Development defaults to `http://localhost:8000`. Production defaults to the page origin.
+- `NEXT_PUBLIC_WS_URL` is the optional WebSocket base without `/ws`. By default the dashboard derives it from REST, including the secure protocol for HTTPS.
+- For a shared origin, route `/api/v1/*` and WebSocket upgrades for `/ws/*` to FastAPI. For separate origins, allow the frontend origin in backend CORS settings.
 
-To learn more about Next.js, take a look at the following resources:
+The demo profile is opt-in and in memory. All prices, forecasts and explanations still require an API response. Alerts require a real login. A saved threshold confirms the subscription only. Message delivery depends on separate background services.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Browser regression tests
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Install the Playwright browser once with `npx playwright install chromium`. To use an existing Chrome installation instead, set `PLAYWRIGHT_CHANNEL=chrome`.
 
-## Deploy on Vercel
+```sh
+npm run test:e2e
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Playwright starts its own development server at `127.0.0.1:3101` and intercepts REST and price stream traffic. Keep that port free. To run against the production build, leave both public addresses unset for the build, then set `PLAYWRIGHT_PRODUCTION=1` for the test command. The tests check same-origin URL resolution. They do not send WhatsApp messages or create backend subscriptions.

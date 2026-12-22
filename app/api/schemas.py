@@ -23,24 +23,24 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 #  Constrained String Types
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Letters, spaces, and hyphens only — e.g. "Wheat", "Tur Dal", "bajra"
+# Commodity and market labels may include parenthesized source qualifiers.
 CropName = Annotated[
     str,
     StringConstraints(
         min_length=1,
         max_length=50,
-        pattern=r"^[a-zA-Z][a-zA-Z \-]*$",
+        pattern=r"^[a-zA-Z][a-zA-Z0-9 ().,\-]*$",
         strip_whitespace=True,
     ),
 ]
 
-# Letters, digits, spaces, hyphens, dots — e.g. "Azadpur", "New Delhi", "S.A.S. Nagar"
+# Examples include "S.A.S. Nagar" and "Athur (Uzhavar Sandhai )".
 MandiName = Annotated[
     str,
     StringConstraints(
         min_length=1,
         max_length=100,
-        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9 \-\.]*$",
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9 ().,\-]*$",
         strip_whitespace=True,
     ),
 ]
@@ -67,8 +67,8 @@ CropPath = Annotated[
         ...,
         min_length=1,
         max_length=50,
-        pattern=r"^[a-zA-Z][a-zA-Z \-]*$",
-        description="Crop name (letters, spaces, hyphens only)",
+        pattern=r"^[a-zA-Z][a-zA-Z0-9 ().,\-]*$",
+        description="Commodity as reported by the market",
         examples=["wheat", "rice", "Tur Dal"],
     ),
 ]
@@ -79,8 +79,8 @@ MandiPath = Annotated[
         ...,
         min_length=1,
         max_length=100,
-        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9 \-\.]*$",
-        description="Mandi / market name",
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9 ().,\-]*$",
+        description="Exact mandi name including any qualifiers",
         examples=["Azadpur", "Karnal", "New Delhi"],
     ),
 ]
@@ -197,6 +197,20 @@ class ForecastResponse(BaseModel):
     )
 
 
+class MarketSeries(BaseModel):
+    series_id: str
+    crop: str
+    mandi: str
+    state: str
+    district: str
+    variety: str
+    grade: str
+    last_observation_date: datetime_date
+    source: str
+    freshness: str
+    unit: str
+
+
 class PriceRecord(BaseModel):
     """Single historical price entry."""
 
@@ -208,6 +222,9 @@ class PriceRecord(BaseModel):
     mandi: Optional[str] = Field(None, description="Market name")
 
 
+    source: str | None = None
+
+
 class PriceHistoryResponse(BaseModel):
     """Historical price series response."""
 
@@ -215,6 +232,17 @@ class PriceHistoryResponse(BaseModel):
     mandi: str = Field(..., description="Mandi name")
     days_requested: int = Field(..., description="Number of days requested in history")
     total_records: int = Field(..., description="Number of actual records returned")
+    series_id: str | None = None
+    state: str | None = None
+    district: str | None = None
+    variety: str | None = None
+    grade: str | None = None
+    source: str | None = None
+    unit: str = "INR/quintal"
+    last_observation_date: datetime_date | None = None
+    freshness: str = "unavailable"
+    offset: int = 0
+    has_more: bool = False
     prices: list[PriceRecord] = Field(..., description="Ordered list of daily price records")
 
 

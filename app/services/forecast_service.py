@@ -25,13 +25,14 @@ from app.api.schemas import ForecastDay, ForecastResponse
 from app.config import get_settings
 from app.logger import get_logger
 from app.repositories.forecast_repository import ForecastRepository
+from app.repositories.market_repository import AmbiguousMarket
 
 logger = get_logger(__name__)
 settings = get_settings()
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 SAVED_MODELS_DIR = PROJECT_ROOT / "saved_models"
-FORECAST_CACHE_PREFIX = "forecast:v3"
+FORECAST_CACHE_PREFIX = "forecast:v4"
 CANARY_CROP = "wheat"
 CANARY_MANDI = "Azadpur"
 
@@ -60,8 +61,8 @@ class ForecastInferenceError(RuntimeError):
 
 
 class ForecastService:
-    def __init__(self, db: AsyncSession):
-        self.repo = ForecastRepository(db)
+    def __init__(self, db: AsyncSession, series_id: str | None = None):
+        self.repo = ForecastRepository(db, series_id)
 
     @staticmethod
     def _model_stem(crop: str, mandi: str) -> str:
@@ -116,7 +117,7 @@ class ForecastService:
             return model
         except Exception as exc:
             logger.warning(
-                f"MLflow model load failed for {crop}/{mandi}: {type(exc).__name__}: {exc}"
+                f"MLflow model load failed for {crop}/{mandi}: {type(exc).__name__}"
             )
 
         try:
@@ -261,9 +262,9 @@ class ForecastService:
         force_refresh: bool = False,
     ) -> tuple[ForecastResponse, str]:
         """Generate a forecast using the trained model or fail with a 5xx error."""
-        cache_key = f"{FORECAST_CACHE_PREFIX}:{crop.lower()}:{mandi.lower()}:{horizon}"
+        cache_key = f"{FORECAST_CACHE_PREFIX}:{self.repo.series_id}:{crop.lower()}:{mandi.lower()}:{horizon}"
 
-        if not force_refresh:
+        if self.repo.series_id and not force_refresh:
             cached = await self.repo.get_cached_forecast(cache_key)
             if cached:
                 cached_response = ForecastResponse(**cached)
@@ -274,7 +275,12 @@ class ForecastService:
                     f"(source={cached_response.forecast_source})"
                 )
 
-        records = await self.repo.fetch_historical_prices(crop, mandi, days=365)
+        try:
+            records = await self.repo.fetch_historical_prices(crop, mandi, days=365)
+        except AmbiguousMarket as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if not records:
+            raise HTTPException(status_code=503, detail="No matching market history for inference")
 
         msp_value = MSP_TABLE.get(crop.lower())
         base_price: float | None = None
@@ -283,7 +289,7 @@ class ForecastService:
                 base_price = float(record["modal_price"])
                 break
         if base_price is None:
-            base_price = msp_value if msp_value is not None else 2000.0
+            raise HTTPException(status_code=503, detail="No observed modal price for inference")
 
         model = self.load_crop_model(crop, mandi)
         if model is None:
@@ -350,6 +356,7 @@ class ForecastService:
             forecast=forecast_days,
         )
 
-        await self.repo.set_cached_forecast(cache_key, response.model_dump(), ttl=3600)
+        if self.repo.series_id:
+            await self.repo.set_cached_forecast(cache_key, response.model_dump(mode="json"), ttl=3600)
 
         return response, "model"

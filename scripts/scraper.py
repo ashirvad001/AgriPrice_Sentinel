@@ -1,216 +1,146 @@
-"""
-scraper.py
-──────────
-Daily crop price scraper using the Agmarknet data.gov.in API.
-
-Scheduled by APScheduler (main.py) at 6:00 AM IST daily.
-Fetches commodity prices for 16 crops × 28 states, stores in raw_prices table.
-"""
-
-from __future__ import annotations
-import os
+"""Bounded data.gov.in ingestion. An async service for manual or future worker use."""
+import argparse
 import asyncio
-import logging
-import aiohttp
-from datetime import datetime, timezone
-from tenacity import retry, wait_exponential, stop_after_attempt, retry_if_exception_type
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_
-from app.database import AsyncSessionLocal, RawPrice, ScrapeError
-from app.config import get_settings
-from app.logger import get_logger
-from dotenv import load_dotenv
+from collections import Counter
+from datetime import date
+from email.utils import parsedate_to_datetime
+import json
+import time
 
-load_dotenv()
+import httpx
 
-logger = get_logger("scraper")
-settings = get_settings()
+from app.database import AsyncSessionLocal, init_db
+from app.market_data import canonical, freshness, observation, LIVE
+from app.repositories.market_repository import save_batch
 
-# ── 16 Crops ─────────────────────────────────────────────────────────────────
-CROPS = [
-    "Wheat", "Rice", "Maize", "Moong", "Urad", "Tur", "Gram", "Bajra",
-    "Jowar", "Mustard", "Soybean", "Groundnut", "Cotton", "Sugarcane",
-    "Onion", "Potato",
-]
-
-# ── 28 States ────────────────────────────────────────────────────────────────
-STATES = [
-    "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh",
-    "Goa", "Gujarat", "Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka",
-    "Kerala", "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram",
-    "Nagaland", "Odisha", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu",
-    "Telangana", "Tripura", "Uttar Pradesh", "Uttarakhand", "West Bengal",
-]
-
-# ── Agmarknet (data.gov.in) endpoint ────────────────────────────────────────
-AGMARKNET_API_URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
-DATAGOV_API_KEY = settings.DATAGOV_API_KEY
+URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
 
 
-@retry(
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    stop=stop_after_attempt(3),
-    retry=retry_if_exception_type((aiohttp.ClientError, asyncio.TimeoutError)),
-)
-async def fetch_api_data(session: aiohttp.ClientSession, crop: str, state: str) -> list[dict]:
-    """
-    Fetch commodity price records from the Agmarknet data.gov.in API.
-
-    Returns a list of parsed records, each containing:
-    commodity, market, state, min_price, max_price, modal_price, arrival_date.
-    """
-    if not DATAGOV_API_KEY:
-        raise ValueError("DATAGOV_API_KEY env var is not set — cannot call data.gov.in API")
-
-    params = {
-        "api-key": DATAGOV_API_KEY,
-        "format": "json",
-        "filters[commodity]": crop,
-        "filters[state]": state,
-        "limit": 100,
-        "offset": 0,
-    }
-
-    async with session.get(
-        AGMARKNET_API_URL,
-        params=params,
-        timeout=aiohttp.ClientTimeout(
-            total=15,
-            sock_connect=5,   # 5s to establish TCP connection
-            sock_read=10,     # 10s to read response body
-        ),
-    ) as response:
-        response.raise_for_status()
-        payload = await response.json()
-
-    # data.gov.in wraps records under a "records" key
-    records = payload.get("records", [])
-    if not records:
-        logger.warning(f"API returned 0 records for {crop}/{state}")
-    return records
+class FeedUnavailable(Exception):
+    """Only sanitized status information may cross this boundary."""
 
 
-def _parse_price(value) -> float | None:
-    """Safely parse a price string to float."""
-    if value is None:
-        return None
+def delay(header, attempt):
     try:
-        return float(value)
-    except (ValueError, TypeError):
-        return None
-
-
-def _parse_arrival_date(date_str: str) -> datetime | None:
-    """Parse arrival_date from Agmarknet (DD/MM/YYYY format)."""
-    if not date_str:
-        return None
-    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+        seconds = float(header)
+    except (TypeError, ValueError):
         try:
-            return datetime.strptime(date_str.strip(), fmt)
-        except ValueError:
-            continue
-    return None
+            seconds = parsedate_to_datetime(header).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            seconds = 2 ** attempt
+    if seconds > 15:
+        raise FeedUnavailable("HTTP 429 or service backoff exceeds the 15-second retry budget")
+    return max(1, seconds)
 
 
-async def process_crop_state(
-    http_session: aiohttp.ClientSession,
-    db_session: AsyncSession,
-    crop: str,
-    state: str,
-):
-    """Fetch Agmarknet data for a crop/state pair, parse, and upsert to DB."""
+async def page(client, params, retries=2):
+    for attempt in range(retries + 1):
+        wait = 2 ** attempt
+        try:
+            response = await client.get(URL, params=params, follow_redirects=False, timeout=httpx.Timeout(15, connect=5))
+        except httpx.RequestError as exc:
+            failure = type(exc).__name__
+            if isinstance(exc, httpx.ConnectError):
+                failure += " (DNS, TLS or connection failure)"
+        else:
+            status = response.status_code
+            if status == 200:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    raise FeedUnavailable("HTTP 200 with non-JSON response") from None
+                if not isinstance(payload, dict) or not isinstance(payload.get("records"), list):
+                    raise FeedUnavailable("HTTP 200 without records array")
+                if payload.get("status") and str(payload["status"]).lower() not in ("ok", "success", "200"):
+                    raise FeedUnavailable("HTTP 200 with service error")
+                return payload
+            failure = f"HTTP {status}"
+            if status not in (408, 429, 500, 502, 503, 504):
+                raise FeedUnavailable(failure)
+            if "retry-after" in response.headers and attempt < retries:
+                wait = delay(response.headers["retry-after"], attempt)
+        if attempt == retries:
+            raise FeedUnavailable(failure)
+        await asyncio.sleep(wait)
+
+
+async def ingest(client, db, key, *, crop=None, state=None, mandi=None, since=None,
+                 limit=100, max_pages=3, offset=0, retries=2):
+    if not key or not key.strip():
+        raise FeedUnavailable("DATAGOV_API_KEY unavailable")
+    if not (1 <= limit <= 1000 and 1 <= max_pages <= 50 and offset >= 0 and 0 <= retries <= 3):
+        raise ValueError("Invalid retrieval bounds")
+    params = {"api-key": key.strip(), "format": "json", "limit": limit}
+    filters = {"commodity": crop, "state": state, "market": mandi}
+    params.update({f"filters[{k}]": v for k, v in filters.items() if v})
+    stats = Counter(inserted=0, updated=0, rejected=0, skipped=0, retrieved=0, pages=0)
+    latest = None
+    previous = None
+    complete = False
+    for _ in range(max_pages):
+        payload = await page(client, dict(params, offset=offset), retries)
+        rows = payload["records"]
+        if len(rows) > limit:
+            raise FeedUnavailable("Response exceeded requested page size")
+        if previous is not None and rows and rows == previous:
+            raise FeedUnavailable("Feed repeated an entire page at a new offset")
+        previous = rows
+        stats["pages"] += 1
+        stats["retrieved"] += len(rows)
+        accepted = []
+        for raw in rows:
+            try:
+                record = observation(raw, LIVE)
+            except ValueError:
+                stats["rejected"] += 1
+                continue
+            if any(v and record[k] != canonical(v) for k, v in
+                   (("crop", crop), ("state", state), ("market", mandi))):
+                stats["rejected"] += 1
+                continue
+            if since and record["fetch_date"] < since:
+                stats["skipped"] += 1
+                continue
+            accepted.append(record)
+            latest = max(latest or record["fetch_date"], record["fetch_date"])
+        for i in range(0, len(accepted), 500):
+            stats.update(await save_batch(db, accepted[i:i + 500]))
+        offset += len(rows)
+        total = str(payload.get("total", ""))
+        if not rows or (offset >= int(total) if total.isdigit() else len(rows) < limit):
+            complete = True
+            break
+    # A network failure on any page leaves the transaction uncommitted.
+    await db.commit()
+    return dict(stats, complete=complete, next_offset=None if complete else offset,
+                last_observation=latest, freshness=freshness(latest))
+
+
+async def run_scraper(**options):
+    from app.config import get_settings
+    import logging
+    # httpx INFO logs the full request URL, including the provider's query credential.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    await init_db()
+    async with AsyncSessionLocal() as db, httpx.AsyncClient() as client:
+        return await ingest(client, db, get_settings().DATAGOV_API_KEY, **options)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("crop", "state", "mandi"):
+        parser.add_argument("--" + field)
+    parser.add_argument("--since", type=date.fromisoformat)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--max-pages", type=int, default=3)
+    parser.add_argument("--retries", type=int, default=2)
     try:
-        records = await fetch_api_data(http_session, crop, state)
-
-        if not records:
-            # Log a skip — no data available
-            logger.info(f"No records returned for {crop}/{state} — skipping")
-            return
-
-        upserted = 0
-        for rec in records:
-            # Parse the arrival date → use as fetch_date
-            arrival_dt = _parse_arrival_date(rec.get("arrival_date", ""))
-            fetch_date = arrival_dt.date() if arrival_dt else datetime.today().date()
-
-            # Build raw_data dict matching the schema expected by feature_engineering
-            raw_data = {
-                "commodity": rec.get("commodity", crop),
-                "market": rec.get("market", ""),
-                "state": rec.get("state", state),
-                "district": rec.get("district", ""),
-                "min_price": _parse_price(rec.get("min_price")),
-                "max_price": _parse_price(rec.get("max_price")),
-                "modal_price": _parse_price(rec.get("modal_price")),
-                "arrival_date": rec.get("arrival_date", ""),
-                "arrivals_tonnes": _parse_price(rec.get("arrivals", None)),
-            }
-
-            # Dialect-agnostic upsert: select existing, then update or insert
-            existing_stmt = select(RawPrice).where(
-                and_(
-                    RawPrice.crop == crop,
-                    RawPrice.state == state,
-                    RawPrice.fetch_date == fetch_date,
-                )
-            )
-            existing_result = await db_session.execute(existing_stmt)
-            existing_row = existing_result.scalar_one_or_none()
-
-            if existing_row:
-                existing_row.raw_data = raw_data
-                existing_row.created_at = datetime.now(timezone.utc)
-            else:
-                db_session.add(RawPrice(
-                    crop=crop,
-                    state=state,
-                    fetch_date=fetch_date,
-                    raw_data=raw_data,
-                ))
-            upserted += 1
-
-        logger.info(f"Upserted {upserted} records for {crop}/{state}")
-
-    except Exception as e:
-        logger.error(f"Failed to fetch {crop} for {state}: {e}")
-        scrape_error = ScrapeError(
-            crop=crop,
-            state=state,
-            error_message=str(e),
-            failed_at=datetime.now(timezone.utc),
-        )
-        db_session.add(scrape_error)
-
-
-async def run_scraper():
-    """Main orchestrator for scraping all crops across all states."""
-    logger.info(f"Starting Agmarknet data collection at {datetime.now()}")
-
-    if not DATAGOV_API_KEY:
-        logger.error("DATAGOV_API_KEY is not set! Add it to your .env file.")
-        logger.error("Get a free key at: https://data.gov.in/")
-        return
-
-    async with aiohttp.ClientSession() as http_session:
-        async with AsyncSessionLocal() as db_session:
-            tasks = []
-
-            # Limit to 10 concurrent API requests to avoid rate-limiting
-            sem = asyncio.Semaphore(10)
-
-            async def sem_task(crop, state):
-                async with sem:
-                    await process_crop_state(http_session, db_session, crop, state)
-
-            for crop in CROPS:
-                for state in STATES:
-                    tasks.append(sem_task(crop, state))
-
-            await asyncio.gather(*tasks)
-            await db_session.commit()
-
-    logger.info(f"Finished Agmarknet data collection at {datetime.now()}")
+        print(json.dumps(asyncio.run(run_scraper(**vars(parser.parse_args()))), default=str))
+    except FeedUnavailable as exc:
+        raise SystemExit(f"Market feed unavailable: {exc}") from None
 
 
 if __name__ == "__main__":
-    asyncio.run(run_scraper())
+    main()

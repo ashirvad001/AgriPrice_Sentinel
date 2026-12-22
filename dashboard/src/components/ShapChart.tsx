@@ -17,7 +17,7 @@ interface ShapChartProps {
 type FeatureCount = 5 | 10 | 15;
 
 /* ── Custom Tooltip ────────────────────────────────────────────────────────── */
-function ShapTooltip({ active, payload }: any) {
+function ShapTooltip({ active, payload }: { active?: boolean; payload?: { payload: ShapFeature }[] }) {
   if (!active || !payload?.length) return null;
   const data = payload[0].payload as ShapFeature;
   const isPositive = data.shap_value >= 0;
@@ -80,7 +80,7 @@ export default function ShapChart({ features, isLoading }: ShapChartProps) {
           type="empty"
           title="No SHAP Data"
           message="Feature importance data is not available for this crop."
-          suggestion="SHAP values are generated after model training."
+          suggestion="No crop-level explanation has been published."
         />
       </div>
     );
@@ -98,7 +98,7 @@ export default function ShapChart({ features, isLoading }: ShapChartProps) {
           <div>
             <h2 className="text-lg font-semibold text-white">🧠 SHAP Feature Importance</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Top {count} factors driving the price prediction
+              Top {sorted.length} crop-level factors
             </p>
           </div>
 

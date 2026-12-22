@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useLogin, useRegister } from "@/lib/api";
+import { requestError, useLogin, useRegister } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,17 +33,17 @@ export default function AuthPage() {
         { phone, password },
         {
           onSuccess: (data) => {
-            login(data.access_token, data.user || { id: 1, phone, full_name: "Farmer", created_at: "" });
+            login(data.access_token, { phone, full_name: null });
             router.push("/profile");
           },
-          onError: (err: any) => {
-            setErrorMsg(err?.response?.data?.detail || "Login failed. Please check your credentials.");
+          onError: (err) => {
+            setErrorMsg(requestError(err, "Login"));
           },
         }
       );
     } else {
       registerMutation.mutate(
-        { phone, password, full_name: fullName },
+        { phone, password, full_name: fullName.trim() || undefined },
         {
           onSuccess: () => {
             setSuccessMsg("Account created successfully! Please log in.");
@@ -51,8 +51,8 @@ export default function AuthPage() {
             setFullName("");
             setPassword("");
           },
-          onError: (err: any) => {
-            setErrorMsg(err?.response?.data?.detail || "Registration failed. Please try again.");
+          onError: (err) => {
+            setErrorMsg(requestError(err, "Registration"));
           },
         }
       );
@@ -123,7 +123,7 @@ export default function AuthPage() {
               <div className="space-y-4 transition-all duration-500">
                 {!isLogin && (
                   <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
-                    <Label htmlFor="fullName" className="text-slate-300">Full Name</Label>
+                    <Label htmlFor="fullName" className="text-slate-300">Full Name (optional)</Label>
                     <div className="relative">
                       <User className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
                       <Input
@@ -132,7 +132,7 @@ export default function AuthPage() {
                         placeholder="Ramesh Kumar"
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
-                        required={!isLogin}
+                        maxLength={100}
                         className="pl-9 bg-slate-950/50 border-slate-800 text-slate-100 focus:border-emerald-500/50 focus:ring-emerald-500/50"
                       />
                     </div>
@@ -145,7 +145,11 @@ export default function AuthPage() {
                     <Phone className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
                     <Input
                       id="phone"
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      pattern="[0-9]{10,15}"
+                      maxLength={15}
+                      title="Enter 10 to 15 digits"
                       placeholder="9876543210"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
@@ -173,7 +177,8 @@ export default function AuthPage() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
-                      minLength={6}
+                      minLength={isLogin ? 1 : 6}
+                      maxLength={128}
                       className="pl-9 bg-slate-950/50 border-slate-800 text-slate-100 focus:border-emerald-500/50 focus:ring-emerald-500/50"
                     />
                   </div>

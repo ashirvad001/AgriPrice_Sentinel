@@ -10,8 +10,8 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy import create_engine
 
-from evidently.report import Report
-from evidently.metric_preset import DataDriftPreset
+from evidently.legacy.report import Report
+from evidently.legacy.metric_preset import DataDriftPreset
 
 from app.celery_app import app as celery_app
 from app.tasks.retrain import TARGET_CROP_MANDIS, retrain_all_models
@@ -23,17 +23,20 @@ settings = get_settings()
 
 def _get_prices_for_window(engine, crop: str, mandi: str, start: date, end: date) -> pd.DataFrame:
     """Fetch prices for a specific date window."""
-    query = f"""
-        SELECT fetch_date, CAST(raw_data->>'modal_price' AS FLOAT) as modal_price
-        FROM raw_prices
-        WHERE crop = '{crop}' 
-          AND raw_data->>'mandi' = '{mandi}'
-          AND fetch_date BETWEEN '{start}' AND '{end}'
-          AND raw_data->>'modal_price' IS NOT NULL
-        ORDER BY fetch_date ASC
-    """
+    from sqlalchemy import select
+    from app.database import RawPrice
+    from app.repositories.market_repository import matched
+
+    scope = matched(crop, mandi)
     try:
-        return pd.read_sql(query, engine)
+        with engine.connect() as conn:
+            keys = conn.scalars(select(RawPrice.series_id).where(*scope).distinct().limit(2)).all()
+            if len(keys) != 1:
+                return pd.DataFrame()
+            query = select(RawPrice.fetch_date, RawPrice.modal_price).where(
+                RawPrice.series_id == keys[0], RawPrice.fetch_date.between(start, end)
+            ).order_by(RawPrice.fetch_date)
+            return pd.read_sql(query, conn)
     except Exception as e:
         logger.error(f"Error fetching data for drift detection: {e}")
         return pd.DataFrame()

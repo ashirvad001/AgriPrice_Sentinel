@@ -26,7 +26,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={cn("h-full", "antialiased", inter.variable, "font-sans", geist.variable)} suppressHydrationWarning>
+    <html lang="en" data-scroll-behavior="smooth" className={cn("h-full", "antialiased", inter.variable, "font-sans", geist.variable)} suppressHydrationWarning>
       <body className="min-h-full font-sans transition-colors duration-300">
         <Providers>{children}</Providers>
       </body>

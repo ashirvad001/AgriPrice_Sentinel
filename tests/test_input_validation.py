@@ -10,11 +10,13 @@ extra fields, and XSS payloads are cleanly rejected with 422 (not 500 or 200).
 import importlib
 import os
 import sys
+from datetime import datetime, timezone
 from unittest.mock import patch, AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # ── Environment & module reload helpers ──────────────────────────────────────
 
@@ -66,7 +68,19 @@ def _build_test_app() -> FastAPI:
         app.include_router(whatsapp.router)
 
         async def _override_db():
-            yield AsyncMock()
+            # execute() is async, but its Result and session.add() are synchronous.
+            session = AsyncMock(spec=AsyncSession)
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = []
+            result.scalar_one_or_none.return_value = None
+            session.execute.return_value = result
+
+            def refresh(row):
+                row.id = 1
+                row.created_at = datetime.now(timezone.utc)
+
+            session.refresh.side_effect = refresh
+            yield session
 
         app.dependency_overrides[deps.get_db] = _override_db
 
@@ -400,18 +414,20 @@ class TestValidInputsAccepted:
     """Sanity checks: well-formed inputs pass validation and reach business logic."""
 
     def test_prices_valid_crop_mandi_passes_validation(self, client):
-        """A valid request should not get 422. It may 404/500 since DB is mocked."""
+        """The empty test database should return an empty price history."""
         resp = client.get("/api/v1/prices/wheat/Azadpur?days=30")
-        # Should not be 422 (validation passed), but may be 500 due to mock DB
-        assert resp.status_code != 422
+        assert resp.status_code == 200
+        assert resp.json()["prices"] == []
 
     def test_forecast_valid_params_passes_validation(self, client):
-        resp = client.get("/api/v1/forecast/rice/Karnal?horizon=7")
-        assert resp.status_code != 422
+        with patch("app.api.routes_forecast.ForecastService.load_crop_model", return_value=None):
+            resp = client.get("/api/v1/forecast/rice/Karnal?horizon=7")
+        assert resp.status_code == 503
 
     def test_shap_valid_crop_passes_validation(self, client):
         resp = client.get("/api/v1/shap/wheat")
-        assert resp.status_code != 422
+        assert resp.status_code == 200
+        assert resp.json() == []
 
     def test_register_valid_body_passes_validation(self, client):
         resp = client.post("/api/v1/auth/register", json={
@@ -419,15 +435,14 @@ class TestValidInputsAccepted:
             "password": "securepass123",
             "full_name": "Ramesh Kumar",
         })
-        # Should not be 422; may fail at DB layer
-        assert resp.status_code != 422
+        assert resp.status_code == 201
 
     def test_login_valid_body_passes_validation(self, client):
         resp = client.post("/api/v1/auth/login", json={
             "phone": "9876543210",
             "password": "securepass123",
         })
-        assert resp.status_code != 422
+        assert resp.status_code == 401
 
     def test_alert_valid_body_passes_validation(self, client):
         resp = client.post("/api/v1/alerts/subscribe", json={
@@ -435,7 +450,9 @@ class TestValidInputsAccepted:
             "mandi": "Azadpur",
             "threshold_price": 2500.0,
         })
-        assert resp.status_code != 422
+        assert resp.status_code == 201
+        assert resp.json()["is_active"] is True
+        assert resp.json()["threshold_price"] == 2500.0
 
     def test_crop_with_hyphen_accepted(self, client):
         """Crop names like 'Tur-Dal' should be accepted."""

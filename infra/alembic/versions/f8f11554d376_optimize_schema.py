@@ -20,9 +20,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # 1. Change raw_data column to JSONB (only on PostgreSQL)
-    op.execute(
-        "ALTER TABLE raw_prices ALTER COLUMN raw_data TYPE JSONB USING raw_data::JSONB"
-    )
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(
+            "ALTER TABLE raw_prices ALTER COLUMN raw_data TYPE JSONB USING raw_data::JSONB"
+        )
     
     # 2. Replace individual indexes with a composite index
     op.drop_index('ix_raw_prices_crop', table_name='raw_prices', if_exists=True)
@@ -46,6 +47,7 @@ def downgrade() -> None:
     op.create_index('ix_raw_prices_fetch_date', 'raw_prices', ['fetch_date'], unique=False)
     
     # 2. Revert JSONB back to JSON
-    op.execute(
-        "ALTER TABLE raw_prices ALTER COLUMN raw_data TYPE JSON USING raw_data::JSON"
-    )
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(
+            "ALTER TABLE raw_prices ALTER COLUMN raw_data TYPE JSON USING raw_data::JSON"
+        )

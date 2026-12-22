@@ -8,8 +8,9 @@ Abstracts all SQLAlchemy calls and Redis caching related to forecasting.
 from datetime import date, timedelta
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, desc
-import json
+from sqlalchemy import select
+from app.market_data import today
+from app.repositories.market_repository import resolve_series
 
 from app.database import RawPrice
 from app.api.deps import cache_get, cache_set
@@ -19,7 +20,8 @@ logger = get_logger(__name__)
 
 
 class ForecastRepository:
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, series_id: str | None = None):
+        self.series_id = series_id
         self.db = db
 
     async def get_cached_forecast(self, cache_key: str) -> Optional[dict]:
@@ -35,43 +37,20 @@ class ForecastRepository:
         Return a chronological list of {date, modal_price, min_price, max_price, …}
         dicts from the raw_prices table.
         """
-        cutoff = date.today() - timedelta(days=days)
-        stmt = (
-            select(RawPrice)
-            .where(and_(RawPrice.crop.ilike(crop), RawPrice.fetch_date >= cutoff))
-            .order_by(desc(RawPrice.fetch_date))
-        )
-        result = await self.db.execute(stmt)
-        rows = result.scalars().all()
-
-        records: list[dict] = []
-        for row in rows:
-            raw = row.raw_data or {}
-            # Fallback for old schema where raw_data was a string (SQLite issues)
-            if isinstance(raw, str):
-                try:
-                    raw = json.loads(raw)
-                except Exception:
-                    raw = {}
-                    
-            row_mandi = raw.get("market_name", raw.get("mandi", raw.get("market", "")))
-            if mandi.lower() not in row_mandi.lower() and row_mandi:
-                continue
-                
+        key = await resolve_series(self.db, crop, mandi, series_id=self.series_id)
+        if key is None:
+            return []
+        stmt = (select(RawPrice).where(RawPrice.series_id == key,
+                RawPrice.fetch_date.between(today() - timedelta(days=days - 1), today()))
+                .order_by(RawPrice.fetch_date))
+        records = []
+        for row in (await self.db.scalars(stmt)).all():
+            raw = row.raw_data if isinstance(row.raw_data, dict) else {}
             records.append({
-                "date": row.fetch_date,
-                "modal_price": raw.get("modal_price"),
-                "min_price": raw.get("min_price"),
-                "max_price": raw.get("max_price"),
-                "arrivals_tonnes": raw.get("arrivals_tonnes", 0),
-                "rainfall_mm": raw.get("rainfall_mm", 0),
-                "max_temp": raw.get("max_temp"),
-                "min_temp": raw.get("min_temp"),
-                "freight_index": raw.get("freight_index", 100),
-                "futures_price": raw.get("futures_price"),
-                "msp": raw.get("msp", 0),
+                "date": row.fetch_date, "modal_price": row.modal_price, "min_price": row.min_price,
+                "max_price": row.max_price, "arrivals_tonnes": raw.get("arrivals_tonnes", 0),
+                "rainfall_mm": raw.get("rainfall_mm", 0), "max_temp": raw.get("max_temp"),
+                "min_temp": raw.get("min_temp"), "freight_index": raw.get("freight_index", 100),
+                "futures_price": raw.get("futures_price"), "msp": raw.get("msp", 0),
             })
-
-        # Return in chronological order
-        records.sort(key=lambda r: r["date"])
         return records

@@ -22,7 +22,7 @@ export default function ForecastTable({ data, isLoading }: ForecastTableProps) {
 
   if (!data) return null;
 
-  const msp = data.msp ?? 0;
+  const msp = data.msp;
 
   return (
     <div className="bg-slate-800/60 backdrop-blur-sm border border-slate-700/50 rounded-2xl p-4 sm:p-6">
@@ -41,8 +41,7 @@ export default function ForecastTable({ data, isLoading }: ForecastTableProps) {
           </thead>
           <tbody>
             {data.forecast.map((row, i) => {
-              const aboveMsp = row.predicted_price > msp;
-              const pct = msp > 0 ? (((row.predicted_price - msp) / msp) * 100).toFixed(1) : "N/A";
+              const pct = msp && msp > 0 ? (row.predicted_price - msp) / msp * 100 : null;
 
               return (
                 <tr
@@ -62,15 +61,15 @@ export default function ForecastTable({ data, isLoading }: ForecastTableProps) {
                     ₹{row.upper_bound.toLocaleString("en-IN")}
                   </td>
                   <td className="py-2.5 px-3 text-center">
-                    <span
+                    {pct == null ? "N/A" : pct === 0 ? "0%" : <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                        aboveMsp
+                        pct > 0
                           ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/20"
                           : "bg-red-500/15 text-red-400 border border-red-500/20"
                       }`}
                     >
-                      {aboveMsp ? "▲" : "▼"} {pct}%
-                    </span>
+                      {pct > 0 ? "▲" : "▼"} {pct.toFixed(1)}%
+                    </span>}
                   </td>
                 </tr>
               );
@@ -80,7 +79,7 @@ export default function ForecastTable({ data, isLoading }: ForecastTableProps) {
       </div>
 
       <p className="text-[10px] text-slate-500 mt-3 text-right">
-        Showing {data.forecast.length} days • MSP ₹{msp.toLocaleString("en-IN")}
+        Showing {data.forecast.length} days • MSP {msp == null ? "unavailable" : `₹${msp.toLocaleString("en-IN")}`}
       </p>
     </div>
   );

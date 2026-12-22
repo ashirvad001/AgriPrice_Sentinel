@@ -1,0 +1,62 @@
+{
+  "start": "2025-04-22",
+  "end": "2026-04-21",
+  "series": [
+    [
+      "Wheat",
+      "Madhya Pradesh",
+      "Satna",
+      "Nagod APMC",
+      "Wheat",
+      "FAQ"
+    ],
+    [
+      "Wheat",
+      "Uttar Pradesh",
+      "Raebarelli",
+      "Raibareilly",
+      "Dara",
+      "FAQ"
+    ],
+    [
+      "Rice",
+      "West Bengal",
+      "Paschim Bardhaman",
+      "Asansol APMC",
+      "Fine",
+      "FAQ"
+    ],
+    [
+      "Rice",
+      "Tripura",
+      "North Tripura",
+      "Kanchanpur",
+      "Sona Mansoori Non Basmati",
+      "FAQ"
+    ],
+    [
+      "Potato",
+      "Tripura",
+      "North Tripura",
+      "Kanchanpur",
+      "Potato",
+      "FAQ"
+    ],
+    [
+      "Onion",
+      "Tamil Nadu",
+      "Salem",
+      "Athur (Uzhavar Sandhai )",
+      "Bellary",
+      "Local"
+    ],
+    [
+      "Tomato",
+      "Tamil Nadu",
+      "Madurai",
+      "Anna nagar (Uzhavar Sandhai )",
+      "Deshi",
+      "Local"
+    ]
+  ]
+}

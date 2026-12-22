@@ -1,4 +1,5 @@
 "use client";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 
@@ -17,7 +18,7 @@ export default function CTAAndFooter() {
             Start Using AI for Smarter Farming Today
           </h2>
           <p className="text-green-100 text-lg mb-8 max-w-xl mx-auto">
-            Join thousands of farmers and traders who are already making better decisions with AgriPrice Sentinel.
+            Create a profile to follow crops and save price alert thresholds.
           </p>
           <button
             onClick={() => router.push("/login")}
@@ -35,7 +36,7 @@ export default function CTAAndFooter() {
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-8 mb-10">
             <div>
               <a href="#" className="flex items-center gap-2 text-white font-bold text-lg mb-3">
-                <img src="/logo.png" alt="Logo" className="h-10 w-auto object-contain" /> AgriPrice Sentinel
+                <Image width={96} height={96} src="/logo.png" alt="Logo" className="h-10 w-auto object-contain" /> AgriPrice Sentinel
               </a>
               <p className="text-sm leading-relaxed">AI-powered crop price forecasting platform for Indian mandi markets. Empowering farmers with data-driven decisions.</p>
             </div>

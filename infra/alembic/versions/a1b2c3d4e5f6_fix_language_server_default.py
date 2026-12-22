@@ -20,6 +20,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Add server_default='English' to the language column for existing deployments."""
+    if op.get_bind().dialect.name == "sqlite":
+        return  # ffe4ba3f60b3 already created the default.
     op.alter_column('alert_subscriptions', 'language',
         existing_type=sa.String(20),
         server_default='English',
@@ -28,6 +30,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Remove the server default from language column."""
+    if op.get_bind().dialect.name == "sqlite":
+        return  # ffe4ba3f60b3 already created the default.
     op.alter_column('alert_subscriptions', 'language',
         existing_type=sa.String(20),
         server_default=None,
