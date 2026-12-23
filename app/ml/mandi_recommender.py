@@ -24,6 +24,8 @@ from typing import Optional, Dict, Any, List
 import math
 import json
 import os
+from app.market_data import canonical, today, HISTORY, LIVE
+from app.ml.scenarios import Comparison, Observation, RankedMarket, Ranking, Reason, sale
 
 
 @dataclass
@@ -43,6 +45,8 @@ class MandiObservation:
     other_costs_per_quintal: Optional[float] = None
     forecast_30d: Optional[Dict[str, float]] = None  # {"P10": float, "P50": float, "P90": float}
     direction_probs_30d: Optional[Dict[str, float]] = None  # {"decrease": float, "stable": float, "increase": float}
+    variety: str = ""
+    grade: str = ""
 
 
 @dataclass
@@ -56,7 +60,7 @@ class MandiRecommendationRequest:
     user_default_transport_cost_per_q: Optional[float] = None
     user_cost_per_km_quintal: Optional[float] = None
     user_other_costs_per_q: float = 0.0
-    as_of_date: Optional[str] = None  # YYYY-MM-DD; defaults to latest observation date or today
+    as_of_date: Optional[str] = None  # Explicit historical evaluation or today's date in IST
 
 
 @dataclass
@@ -207,6 +211,58 @@ class MandiRecommender:
         except ValueError:
             return None
 
+    def compare(self, req: Comparison, reference: Observation, alternatives: list[Observation]) -> Ranking:
+        """Rank complete lot costs on an exact observation date. Unquoted markets stay visible."""
+        live = req.mode == "live"
+        if reference.series_id != req.series_id or (not live and reference.date != req.origin):
+            raise ValueError("Reference identity mismatch")
+        if live and (reference.source != LIVE or not 0 <= (today()-reference.date).days <= self.config["max_stale_days"]):
+            return Ranking(mode=req.mode, status="data_stale", rows=[],
+                           message="No recent verified reference observation. Live ranking is disabled.")
+        def product(m):
+            return tuple(map(canonical, (m.crop, m.variety, m.grade)))
+        def location(m):
+            return tuple(map(canonical, (m.state, m.district, m.mandi)))
+        costs = {q.series_id:q.costs for q in req.quotes}
+        rows, seen = [], set()
+        for market in [reference, *alternatives]:
+            if (market.source != (LIVE if live else HISTORY) or market.date != reference.date
+                    or product(market) != product(reference) or location(market) in seen):
+                continue
+            seen.add(location(market))
+            schedule = costs.get(market.series_id)
+            rows.append(RankedMarket(
+                market=market, reference=market.series_id == req.series_id,
+                sale=sale(market.modal_price, req.quantity_q, schedule) if schedule else None,
+                reason=Reason(code="missing_costs", text="Enter this market’s expenses to include it.")
+                if not schedule else Reason(code="pending", text="Waiting for another complete quote.")))
+        if set(costs) - {r.market.series_id for r in rows}:
+            raise ValueError("An expense schedule belongs to a different comparison")
+        if len(rows) < 2:
+            return Ranking(mode=req.mode, status="no_comparable_markets", rows=rows,
+                           message="No other market reports the same commodity, variety and grade on this date.")
+        ref = rows[0].sale
+        complete = [r for r in rows if r.sale]
+        if not ref or len(complete) < 2:
+            return Ranking(mode=req.mode, status="missing_costs", rows=rows,
+                           message="Enter expenses for the reference and another market. Enter zero for no charge.")
+        complete.sort(key=lambda r: (-r.sale.net_inr, r.market.series_id))
+        last, rank = None, 0
+        for index, row in enumerate(complete, 1):
+            value = row.sale.net_inr
+            if value != last:
+                rank, last = index, value
+            row.rank = rank
+            row.difference_inr = value - ref.net_inr
+            text = f"Rank {rank} by net proceeds. ₹{row.sale.gross_inr:,.2f} gross less ₹{row.sale.expenses_inr:,.2f} expenses."
+            if (row.sale.gross_inr > ref.gross_inr and row.difference_inr <= 0
+                    and row.sale.costs.transport_inr > ref.costs.transport_inr):
+                row.reason = Reason(code="transport_offsets_premium", text=text+" Higher transport contributes to losing the price advantage.")
+            else:
+                row.reason = Reason(code="net_rank", text=text)
+        return Ranking(mode=req.mode, status="ranked", rows=complete+[r for r in rows if not r.sale],
+                       message=f"Ranked {len(complete)} of {len(rows)} displayed markets by net proceeds. Equal amounts share a rank.")
+
     def recommend(self, req: MandiRecommendationRequest) -> MandiRecommendationResponse:
         """Evaluate candidates and rank eligible mandis by estimated net realization."""
         missing_data_notes = []
@@ -241,28 +297,31 @@ class MandiRecommender:
                 disclaimers=disclaimers,
             )
 
-        # Check quantity
-        quantity = req.user_quantity_quintals if req.user_quantity_quintals and req.user_quantity_quintals > 0 else 1.0
+        # A missing historical anchor must never turn the newest old record into a fresh quote.
+        quantity = req.user_quantity_quintals
 
         # Determine reference anchor date
-        anchor_date: Optional[date] = None
-        if req.as_of_date:
-            anchor_date = self._parse_date(req.as_of_date)
-
-        if not anchor_date:
-            valid_cand_dates = [
-                self._parse_date(c.observation_date)
-                for c in req.candidates
-                if self._parse_date(c.observation_date) is not None
-            ]
-            anchor_date = max(valid_cand_dates) if valid_cand_dates else date.today()
+        anchor_date = self._parse_date(req.as_of_date) if req.as_of_date else today()
+        if (not anchor_date or anchor_date > today() or not quantity or not math.isfinite(quantity) or quantity < 0):
+            return MandiRecommendationResponse(req.commodity, req.reference_mandi, "INVALID_INPUT", [], [],
+                len(req.candidates), 0, "A valid evaluation date and positive quantity are required.")
 
         max_stale_days = int(self.config["max_stale_days"])
         min_valid_price = float(self.config["min_valid_price"])
         max_transport_cost = float(self.config["max_reasonable_transport_cost_per_quintal"])
 
-        ref_mandi_clean = (req.reference_mandi or "").strip().lower()
-        ref_state_clean = (req.reference_state or "").strip().lower() if req.reference_state else None
+        ref_mandi_clean = canonical(req.reference_mandi)
+        ref_state_clean = canonical(req.reference_state)
+        refs = [c for c in req.candidates if canonical(c.market) == ref_mandi_clean
+                and canonical(c.commodity) == canonical(req.commodity)
+                and (not ref_state_clean or canonical(c.state) == ref_state_clean)]
+        if len(refs) != 1:
+            return MandiRecommendationResponse(req.commodity, req.reference_mandi, "INVALID_INPUT", [], [],
+                len(req.candidates), 0, "One unambiguous reference market is required.")
+        ref_day = self._parse_date(refs[0].observation_date)
+        if ref_day and not 0 <= (anchor_date - ref_day).days <= max_stale_days:
+            ref_day = None
+        seen = set()
 
         eligible_candidates: List[RankedMandi] = []
         excluded_candidates: List[ExcludedMandi] = []
@@ -273,9 +332,14 @@ class MandiRecommender:
             m_name = (cand.market or "Unknown").strip()
             s_name = (cand.state or "Unknown").strip()
             raw_p = cand.modal_price
+            if (canonical(req.commodity) != canonical(cand.commodity)
+                    or canonical(cand.variety) != canonical(refs[0].variety)
+                    or canonical(cand.grade) != canonical(refs[0].grade)):
+                excluded_candidates.append(ExcludedMandi(m_name, s_name, "Different commodity, variety or grade."))
+                continue
 
             # (A) Check price validity
-            if raw_p is None or math.isnan(raw_p) or raw_p < min_valid_price:
+            if raw_p is None or not math.isfinite(raw_p) or raw_p < min_valid_price:
                 excluded_candidates.append(
                     ExcludedMandi(
                         market=m_name,
@@ -341,9 +405,12 @@ class MandiRecommender:
                 continue
 
             # (D) Determine if this candidate is the farmer's reference mandi
-            is_ref = (m_name.lower() == ref_mandi_clean)
-            if is_ref and ref_state_clean and s_name.lower() != ref_state_clean:
-                is_ref = False
+            is_ref = cand is refs[0]
+            key = tuple(map(canonical, (cand.state, cand.district, cand.market)))
+            if (ref_day and obs_d != ref_day) or key in seen or not key[0] or not key[2]:
+                excluded_candidates.append(ExcludedMandi(m_name, s_name, "Incompatible date or market identity."))
+                continue
+            seen.add(key)
 
             # (E) Resolve transport cost
             transport_cost_per_q: Optional[float] = None
@@ -358,7 +425,7 @@ class MandiRecommender:
                     transport_cost_per_q = float(cand.transport_cost_per_quintal)
                 else:
                     transport_cost_per_q = 0.0
-                cand_distance = 0.0
+                    missing_data_notes.append("Legacy home-market scenario assumes sale on site. Local transit cost was omitted.")
             else:
                 # For non-reference mandis:
                 # 1. Candidate-specific explicit transport cost
@@ -535,6 +602,13 @@ class MandiRecommender:
             )
 
         total_evaluated = len(req.candidates)
+        if eligible_candidates and not any(m.is_reference_mandi for m in eligible_candidates):
+            # If the home quote was excluded, never compare alternative prices across dates.
+            latest = max(m.observation_date for m in eligible_candidates)
+            for m in eligible_candidates:
+                if m.observation_date != latest:
+                    excluded_candidates.append(ExcludedMandi(m.market, m.state, "Incompatible comparison date."))
+            eligible_candidates = [m for m in eligible_candidates if m.observation_date == latest]
         eligible_count = len(eligible_candidates)
 
         if eligible_count == 0:
@@ -620,7 +694,7 @@ class MandiRecommender:
             else:
                 if item.is_reference_mandi:
                     item.recommendation_reason = (
-                        f"Rank #{item.rank} (Home Mandi): Net realization of ₹{item.net_price:.0f}/q with zero transport friction."
+                        f"Rank #{item.rank} (Home Mandi): Net realization of ₹{item.net_price:.0f}/q."
                     )
                 else:
                     diff_str = (
@@ -634,7 +708,11 @@ class MandiRecommender:
 
         # ── 4. Determine Status & Summary Explanation ─────────────────────────
         min_eligible = int(self.config["min_eligible_mandis"])
-        if eligible_count < min_eligible:
+        if not ref_cand:
+            status = "INSUFFICIENT_ALTERNATIVES"
+            ranked_top = []
+            summary_explanation = "Reference observation unavailable. No relative ranking is supported."
+        elif eligible_count < min_eligible:
             status = "INSUFFICIENT_ALTERNATIVES"
             summary_explanation = (
                 f"Only {eligible_count} eligible market found for {req.commodity} (minimum {min_eligible} required for reliable regional ranking). "
@@ -655,7 +733,7 @@ class MandiRecommender:
                     else "offering the highest net realization across evaluated markets"
                 )
                 summary_explanation = (
-                    f"Recommended: Dispatch to '{best.market}' ({best.state}), {ref_gain_text} after deducting ₹{best.transport_cost_per_quintal:.0f}/q "
+                    f"Scenario comparison for '{best.market}' ({best.state}), {ref_gain_text} after deducting ₹{best.transport_cost_per_quintal:.0f}/q "
                     f"estimated transport cost (Net: ₹{best.net_price:.0f}/q vs Gross: ₹{best.modal_price:.0f}/q)."
                 )
 

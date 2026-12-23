@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     FORECAST_PROVIDER: Literal["keras", "xgboost"] = "keras"
     KERAS_MODEL_VERSION: str = ""
     XGBOOST_BUNDLE: str = "data/xgboost-bundle"
+    DECISION_REPLAY_BUNDLE: str | None = None  # Optional, pinned historical research package only
 
     # ML Model Constants
     SEQUENCE_LENGTH: int = Field(default=60, description="LSTM input sequence length")

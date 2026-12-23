@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { Calculator } from "lucide-react";
 import { useParams, useSearchParams } from "next/navigation";
 import { MarketStatus } from "@/components/MarketStatus";
 import CropMandiSelector from "@/components/CropMandiSelector";
@@ -96,6 +98,10 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <button aria-pressed={!replay} className="rounded-lg bg-slate-800 px-4 py-2 aria-pressed:bg-emerald-700" onClick={() => setOrigin(undefined)}>Live forecast</button>
           <button aria-pressed={replay} className="rounded-lg bg-slate-800 px-4 py-2 aria-pressed:bg-amber-800" onClick={() => setOrigin(origin ?? "")}>Historical Replay</button>
+          <Link className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 px-4 py-2 text-emerald-300 hover:bg-emerald-950"
+            href={{ pathname: "/dashboard/decisions", query: { series_id: seriesId, origin: origin || undefined } }}>
+            <Calculator size={16}/> Decision Assistant
+          </Link>
           {replay && <>
             <label>Prepared dates <select className="ml-2 rounded-lg bg-slate-800 px-3 py-2 max-w-full"
               value={windows.data?.findIndex(w => w.series_id === seriesId && w.forecast_origin === origin) ?? -1}

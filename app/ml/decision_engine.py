@@ -20,6 +20,9 @@ Rules adhere to conservative agricultural market risk principles:
 """
 
 from dataclasses import dataclass, field
+from decimal import Decimal
+from app.ml.scenarios import (Scenario, Hypothesis, Estimate, Sensitivity, Reason,
+                              sale, money, calculate_break_even_price)
 from typing import Optional, Dict, Any, List
 import math
 import json
@@ -81,6 +84,18 @@ class DecisionOutput:
         }
 
 
+REASONS_EN = {
+    "now": "The origin sale yields ₹{gap:,.2f} more after expenses.",
+    "future": "The later sale yields ₹{gap:,.2f} more after expenses.",
+    "no_preference": "The difference is within the ₹{tolerance:,.2f} comparison tolerance.",
+    "storage_exceeds_gain": "Storage of ₹{storage:,.2f} exceeds the ₹{gain:,.2f} price gain on the original quantity.",
+    "loss": "Storage losses reduce the saleable quantity to {remaining:f} quintals.",
+    "above_break_even": "The later price exceeds the ₹{threshold:,.2f} per quintal break-even price.",
+    "below_break_even": "The later price is below the ₹{threshold:,.2f} per quintal break-even price.",
+    "equal_break_even": "The later price matches the ₹{threshold:,.2f} per quintal break-even price.",
+}
+
+
 class DecisionEngine:
     """
     Deterministic rule engine translating multi-model ML outputs into
@@ -120,6 +135,42 @@ class DecisionEngine:
             return cls(cfg)
         return cls()
 
+    @staticmethod
+    def compare(inp: Scenario, current: Decimal, future: Decimal) -> Estimate:
+        """Descriptive lot economics. Never emit a trade instruction or a confidence score."""
+        now = sale(current, inp.quantity_q, inp.now)
+        months = inp.horizon_days // 30
+        storage = money(inp.storage_inr_per_q_month * inp.quantity_q * months)
+        remaining = inp.quantity_q * (1 - inp.storage_loss_pct / 100)
+        later = sale(future, remaining, inp.future, storage)
+        delta = later.net_inr - now.net_inr
+        threshold = calculate_break_even_price(now.net_inr, remaining, inp.future, storage)
+        pct = money(100 * delta / now.net_inr) if now.net_inr > 0 else None
+        higher = "no_preference" if abs(delta) <= inp.tolerance_inr else "future" if delta > 0 else "now"
+        codes = [higher]
+        gain = money((future - current) * inp.quantity_q)
+        if 0 < gain < storage:
+            codes.append("storage_exceeds_gain")
+        if inp.storage_loss_pct:
+            codes.append("loss")
+        codes.append("above_break_even" if future > threshold else
+                     "below_break_even" if future < threshold else "equal_break_even")
+        reasons = [Reason(code=code, text=REASONS_EN[code].format(
+            gap=abs(delta), tolerance=inp.tolerance_inr, storage=storage,
+            gain=gain, remaining=remaining.normalize(), threshold=threshold)) for code in codes]
+        sensitivity = []
+        if isinstance(inp, Hypothesis):
+            if future != inp.hypothetical_price:
+                raise ValueError("Hypothetical price mismatch")
+            prices = sorted({money(future * i / 100) for i in range(80, 121, 5)})
+            for price in prices:
+                if price > 0:
+                    net = sale(price, remaining, inp.future, storage).net_inr
+                    sensitivity.append(Sensitivity(hypothetical_price=price, net_inr=net,
+                                                   difference_inr=net - now.net_inr))
+        return Estimate(now=now, future=later, difference_inr=delta, change_pct=pct,
+                        break_even_per_q=threshold, higher_net=higher, reasons=reasons, sensitivity=sensitivity)
+
     def evaluate(self, inp: DecisionInput) -> DecisionOutput:
         """Evaluate input and produce a structured, explainable decision."""
         reasons = []
@@ -135,14 +186,14 @@ class DecisionEngine:
         }
 
         # ── 1. Input Validation & Freshness Guardrails ───────────────────
-        if inp.current_price is None or math.isnan(inp.current_price) or inp.current_price <= 0:
+        if inp.current_price is None or not math.isfinite(inp.current_price) or inp.current_price <= 0:
             return DecisionOutput(
                 recommendation="WAIT",
                 confidence="LOW",
                 risk_level="HIGH",
                 commodity=inp.commodity,
                 market=inp.market,
-                current_price=inp.current_price if inp.current_price is not None else 0.0,
+                current_price=0.0,
                 horizon_used="none",
                 expected_change={"pct_change": 0.0, "abs_change": 0.0, "P50_forecast": 0.0},
                 forecast_interval={"P10": 0.0, "P90": 0.0, "width": 0.0, "normalized_width": 0.0, "uncertainty": "INVALID"},
@@ -156,7 +207,9 @@ class DecisionEngine:
 
         # Check 30d forecast validity
         f30 = inp.forecast_30d
-        if not f30 or not all(k in f30 for k in ["P10", "P50", "P90"]) or any(math.isnan(f30[k]) for k in ["P10", "P50", "P90"]):
+        if (not f30 or not all(isinstance(f30.get(k), (int, float)) and math.isfinite(f30[k])
+                               for k in ("P10", "P50", "P90"))
+                or not 0 < f30["P10"] <= f30["P50"] <= f30["P90"]):
             return DecisionOutput(
                 recommendation="WAIT",
                 confidence="LOW",
@@ -177,7 +230,7 @@ class DecisionEngine:
 
         # Check data staleness
         max_stale = self.config["max_stale_days"]
-        if inp.data_age_days > max_stale:
+        if not isinstance(inp.data_age_days, int) or not 0 <= inp.data_age_days <= max_stale:
             return DecisionOutput(
                 recommendation="WAIT",
                 confidence="LOW",
@@ -198,9 +251,11 @@ class DecisionEngine:
 
         # Direction probabilities validity
         d30 = inp.direction_probs_30d
-        if not d30 or not all(k in d30 for k in ["decrease", "stable", "increase"]):
-            d30 = {"decrease": 0.3333, "stable": 0.3334, "increase": 0.3333}
-            warnings.append("30-day direction probabilities were missing; defaulted to uniform distribution.")
+        labels = ("decrease", "stable", "increase")
+        if (not d30 or not all(isinstance(d30.get(k), (int, float)) and 0 <= d30[k] <= 1 for k in labels)
+                or not math.isclose(sum(d30[k] for k in labels), 1, abs_tol=1e-5)):
+            d30 = {}
+            warnings.append("Valid direction probabilities are unavailable.")
             missing["direction_probs_30d_missing"] = True
 
         # ── 2. Forecast Metrics & Uncertainty Computation ────────────────
@@ -262,6 +317,16 @@ class DecisionEngine:
             warnings.append("Holding and storage costs are assumed to be 0.0% unless explicitly supplied.")
         else:
             key_factors.append(f"Storage cost budgeted at {storage_cost:.1f}%/month.")
+
+        if not d30 or not math.isfinite(storage_cost) or storage_cost < 0 or (
+                pct_change_30 > 0 and storage_cost > 0 and (
+                    pct_change_30 <= storage_cost or pct_change_30 - storage_cost < self.config["min_hold_gain_pct"])):
+            reason = ("Insufficient valid direction or storage information." if not d30 or
+                      not math.isfinite(storage_cost) or storage_cost < 0 else
+                      f"After storage, the 30-day change of {pct_change_30-storage_cost:+.2f}% does not meet the holding threshold.")
+            return DecisionOutput("WAIT", "LOW", "HIGH", inp.commodity, inp.market, p_curr, "30d",
+                                  expected_change, forecast_interval, d30, msp_status, key_factors,
+                                  [reason], warnings, missing)
 
         # ── 5. Conservative Guardrail Checks ─────────────────────────────
         # Guardrail A: High Uncertainty

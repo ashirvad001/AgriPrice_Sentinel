@@ -8,7 +8,8 @@ Ranks eligible regional markets by net price realization:
 
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Query, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
+from app.market_data import canonical
 
 from app.ml.mandi_recommender import (
     MandiObservation,
@@ -24,6 +25,9 @@ recommender = MandiRecommender.from_config_file("config/mandi_recommendation/con
 
 
 class MandiCandidateDTO(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+    variety: str = ""
+    grade: str = ""
     market: str = Field(..., description="Mandi market name")
     state: str = Field(..., description="State name")
     commodity: str = Field(..., description="Commodity name")
@@ -41,6 +45,7 @@ class MandiCandidateDTO(BaseModel):
 
 
 class RecommendationRequestDTO(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
     commodity: str = Field(..., min_length=1, description="Commodity name (e.g. Wheat, Potato)")
     reference_mandi: str = Field(..., min_length=1, description="Farmer local reference mandi")
     reference_state: Optional[str] = Field(None, description="Reference mandi state")
@@ -59,21 +64,24 @@ class RecommendationRequestDTO(BaseModel):
 @router.post(
     "/mandi/recommend",
     summary="Recommend best mandi markets by net price realization",
-    description=(
-        "Evaluates regional market candidates for a farmer's commodity and ranks them by "
-        "estimated net realization (Gross Price minus transit friction and user costs). "
-        "Strictly excludes stale, invalid, or synthetic observations. Never assumes free "
-        "transportation or fabricates coordinates."
-    ),
+    description="Legacy user-entered scenario only. Use /api/v1/markets/compare for database observations.",
 )
 async def recommend_mandi(request: RecommendationRequestDTO) -> Dict[str, Any]:
     """Execute deterministic mandi ranking based on farmer inputs."""
+    for item in request.candidates:
+        if (canonical(item.market) == canonical(request.reference_mandi)
+                and canonical(item.commodity) == canonical(request.commodity)
+                and (not request.reference_state or canonical(item.state) == canonical(request.reference_state))
+                and item.transport_cost_per_quintal is None):
+            raise HTTPException(422, "Specify reference transport explicitly, including zero for no charge.")
     # Convert DTOs to domain objects
     domain_candidates = [
         MandiObservation(
             market=c.market,
             state=c.state,
             district=c.district,
+            variety=c.variety,
+            grade=c.grade,
             commodity=c.commodity,
             modal_price=c.modal_price,
             observation_date=c.observation_date,
@@ -83,8 +91,6 @@ async def recommend_mandi(request: RecommendationRequestDTO) -> Dict[str, Any]:
             distance_km=c.distance_km,
             transport_cost_per_quintal=c.transport_cost_per_quintal,
             other_costs_per_quintal=c.other_costs_per_quintal,
-            forecast_30d=c.forecast_30d,
-            direction_probs_30d=c.direction_probs_30d,
         )
         for c in request.candidates
     ]
@@ -102,4 +108,7 @@ async def recommend_mandi(request: RecommendationRequestDTO) -> Dict[str, Any]:
     )
 
     response = recommender.recommend(domain_request)
-    return response.to_dict()
+    result = response.to_dict()
+    result.update(source="user_supplied", inference_mode="hypothetical", active_advice=False,
+                  disclaimers=["User-supplied comparison only. No provider verification or model inference."])
+    return result

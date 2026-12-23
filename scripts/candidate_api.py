@@ -3,24 +3,11 @@ from datetime import date, timedelta
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query
-from sqlalchemy import select
-
-from app.database import RawPrice
-from app.market_data import HISTORY, UNIT, today, FIELDS, make_series
+from app.market_data import UNIT, today
+from app.services.decision_service import history_features
 from app.services.point_candidate import (
-    LOOKBACK, HORIZONS, OBJECTIVES, PointBundle, FeatureError, BundleError, from_history,
+    HORIZONS, OBJECTIVES, PointBundle, FeatureError, BundleError,
 )
-
-
-async def history_features(db, series_id, origin):
-    rows = (await db.scalars(select(RawPrice).where(
-        RawPrice.source == HISTORY, RawPrice.series_id == series_id,
-        RawPrice.fetch_date.between(origin-timedelta(days=LOOKBACK), origin)
-    ).order_by(RawPrice.fetch_date))).all()
-    if any(make_series(getattr(r, k) for k in FIELDS) != series_id for r in rows):
-        raise FeatureError("Series identity mismatch")
-    return from_history([dict(series_id=r.series_id, fetch_date=r.fetch_date,
-                              raw_data=r.raw_data, modal_price=r.modal_price) for r in rows], origin)
 
 
 def create_app(folder, manifest_sha256, sessions):
