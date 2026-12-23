@@ -108,6 +108,9 @@ class Card(Contract):
     kind: Kind
     title: str
     identity: str
+    crop: str | None = None
+    mandi: str | None = None
+    explanation: str | None = None
     source: str
     observed: date | None = None
     freshness: Literal["today", "recent", "stale"] | None = None

@@ -9,6 +9,11 @@ import { takeDraft, type Handoff } from "@/components/AskAgriAI";
 import { availability, base, headers, problems, send, type Card, type Query } from "@/lib/copilot";
 import { Evidence } from "./evidence";
 
+const indicators = {
+  verified: "Provider connectivity verified", disabled: "AI disabled",
+  auth_failed: "Provider authentication failed", rate_limited: "Provider rate limit reached",
+  unavailable: "Provider unavailable", unconfigured: "Provider unavailable · setup required",
+};
 const examples = [
   "Show available historical wheat markets.",
   "आगरा में गेहूं का भाव क्या था?",
@@ -41,7 +46,7 @@ export default function AssistantPage() {
 
 function Conversation({token}: {token:string|null}) {
   const status = useQuery({
-    queryKey:["assistant-status"], retry:false, staleTime:0,
+    queryKey:["assistant-status"], retry:false, staleTime:0, refetchInterval:30000,
     queryFn:async ({signal}) => {
       const r = await fetch(base+"/status",{signal,cache:"no-store"});
       if (!r.ok) throw new Error();
@@ -49,6 +54,9 @@ function Conversation({token}: {token:string|null}) {
     },
   });
   const available = status.data?.available && !status.isError;
+  const state = status.isError ? "unavailable" : status.data?.status;
+  const indicator = !state ? "Checking provider" : state === "configured"
+    ? status.data?.provider+" configured · connectivity unverified" : indicators[state];
   const [draft,setDraft] = useState<Handoff>();
   const [input,setInput] = useState("");
   const [language,setLanguage] = useState("auto");
@@ -94,6 +102,8 @@ function Conversation({token}: {token:string|null}) {
     } finally {
       controller.current = null;
       setActivity(""); setBusy(false);
+      // Read the API process's last observed connectivity. This endpoint never calls the model.
+      if (!current.signal.aborted) void status.refetch();
     }
   }
   async function clear() {
@@ -121,9 +131,8 @@ function Conversation({token}: {token:string|null}) {
           <span className="rounded-xl bg-emerald-400/10 p-2 text-emerald-300"><Sprout size={23}/></span>
           <div><h1 className="text-lg font-semibold tracking-tight">AgriAI Copilot</h1>
             <div role="status" className="flex items-center gap-1.5 text-xs text-slate-400">
-              <span className={"size-1.5 rounded-full "+(available?"bg-emerald-400":"bg-amber-300")}/>
-              {status.isPending ? "Checking provider" : available ? status.data?.provider+" configured" :
-                status.data?.status === "disabled" ? "AI disabled" : "Provider unavailable"}
+              <span className={"size-1.5 rounded-full "+(state === "verified"?"bg-emerald-400":"bg-amber-300")}/>
+              <span data-testid="provider-state">{indicator}</span>
             </div>
           </div>
         </div>
@@ -161,7 +170,7 @@ function Conversation({token}: {token:string|null}) {
             </>}
           </div>}
         </section>)}
-        {busy && activity && <div role="status" className="flex items-center gap-2 text-sm text-emerald-300"><LoaderCircle size={16} className="animate-spin"/>{activity}…</div>}
+        {busy && activity && <div role="status" className="flex items-center gap-2 text-sm text-emerald-300"><LoaderCircle size={16} className="animate-spin"/>Generating response · {activity}…</div>}
       </div>
       <footer className="py-3">
         {notice && <p role="alert" className="mb-2 text-sm text-amber-200">{notice}</p>}

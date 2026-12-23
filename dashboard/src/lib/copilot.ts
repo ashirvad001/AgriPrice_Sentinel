@@ -4,7 +4,7 @@ import type { Handoff } from "@/components/AskAgriAI";
 
 export const base = apiBase + "/api/v1/assistant";
 export const availability = z.object({
-  status: z.enum(["configured", "disabled", "unconfigured"]),
+  status: z.enum(["configured", "disabled", "unconfigured", "verified", "auth_failed", "rate_limited", "unavailable"]),
   provider: z.string().nullable(), available: z.boolean(),
 });
 const datum = z.object({ label: z.string(), value: z.string() });
@@ -27,6 +27,17 @@ export const problems: Record<string,string> = {
   unavailable:"The AI provider is unavailable.", timeout:"The request timed out.",
   rate_limited:"Message limit reached. Wait a minute before retrying.",
   provider_limited:"The provider rate limit was reached. Try again later.",
+  provider_auth:"Provider authentication failed. The backend key needs attention.",
+  provider_access:"Provider access denied. Check account permissions.",
+  provider_quota:"The provider quota is exhausted.",
+  provider_model:"The configured model is unavailable.",
+  provider_failed:"Provider unavailable. Please retry later.",
+  provider_schema:"The provider rejected the tool definitions.",
+  provider_function:"The provider returned an invalid tool call.",
+  provider_structured:"The response format was unsupported.",
+  provider_invalid:"The provider response could not be verified.",
+  provider_incomplete:"The provider stopped before finishing the response.",
+  invalid_date:"Please check the calendar date.",
   private_input:"Remove personal information and credentials before sending.",
   session_expired:"This conversation expired. Clear it to start again.",
   session_busy:"The previous request is still ending. Retry shortly.",

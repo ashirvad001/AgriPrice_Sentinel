@@ -93,6 +93,7 @@ test("stop a pending turn and retry a failed stream safely",async ({page}) => {
   await expect(page.getByText(/Scripted test double configured/)).toBeVisible();
   await page.getByLabel("Message AgriAI").fill("Slow lookup");
   await page.getByLabel("Send").click();
+  await expect(page.getByText(/Generating response/)).toBeVisible();
   await page.getByLabel("Stop generation").click();
   await expect(page.getByText(/Generation stopped/)).toBeVisible();
   await ask(page,"Retry lookup "+randomUUID().replace(/[0-9]/g,"x"));
@@ -120,4 +121,37 @@ test("quoted mandi comparison and crop dashboard open authoritative cards", asyn
   await ask(page);
   await expect(page.getByTestId("card-comparison")).toContainText("₹50,400.00");
   await capture(page,"comparison");
+});
+
+test("passive status distinguishes configuration, verification and failures", async ({page}) => {
+  let state = "configured";
+  let posts = 0;
+  page.on("request", r => { if (r.method() === "POST" && r.url().includes("/assistant/chat")) posts++; });
+  // Controlled status payloads. Never send a provider request from this UI state test.
+  await page.route("**/api/v1/assistant/status", route => route.fulfill({
+    json:{status:state,provider:"groq",available:["verified","configured"].includes(state)},
+  }));
+  for (const [code,label] of [
+    ["configured","groq configured · connectivity unverified"],["verified","Provider connectivity verified"],
+    ["rate_limited","Provider rate limit reached"],["auth_failed","Provider authentication failed"],
+    ["unavailable","Provider unavailable"],["disabled","AI disabled"],
+  ]) {
+    state = code;
+    await page.goto("/dashboard/assistant");
+    await expect(page.getByTestId("provider-state")).toHaveText(label);
+    await page.getByLabel("Message AgriAI").fill("Check");
+    await expect(page.getByLabel("Send")).toBeEnabled({enabled:["configured","verified"].includes(state)});
+  }
+  expect(posts).toBe(0);
+});
+
+test("Hinglish question reaches real history through the scripted provider", async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/dashboard/assistant");
+  await expect(page.getByText(/Scripted test double configured/)).toBeVisible();
+  await ask(page,"Agra mandi mein gehun ka historical price batao.");
+  await expect(page.getByTestId("card-history")).toContainText("Purane bhav");
+  await expect(page.getByText(/mandi mein Wheat ka bhav/)).toBeVisible();
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBeTruthy();
+  await capture(page,"hinglish");
 });

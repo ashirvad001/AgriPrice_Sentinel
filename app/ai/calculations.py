@@ -13,6 +13,7 @@ from .markets import Need, card, field, identity, price, rupees
 ZERO_CONFIRM = re.compile(
     r"\b(?:zero|no|0) (?:other |all )?(?:costs|expenses)(?: and | or |,? |/)(?:zero |no )?loss"
     r"|\b(?:all costs and loss|other costs and loss|baaki kharch aur loss) (?:are )?(?:zero|0)"
+    r"|\b(?:other|all) (?:expenses|costs) and loss(?:es)? (?:are|is) (?:zero|0)\b"
     r"|बाकी खर्च और नुकसान शून्य", re.I)
 
 
@@ -44,6 +45,7 @@ def charges(transport):
 
 
 def scenario(sel, a, text, manual):
+    text = re.sub(r"\btransportation\b", "transport", text, flags=re.I)
     validated_inputs(sel, a, text)
     if not sel.horizon_days:
         raise Need("horizon")
@@ -56,7 +58,7 @@ def scenario(sel, a, text, manual):
         if value is None and re.search(rf"(?:{label})\s*(?:increases to|is|to|at|of|:|=)?\s*₹?\s*\d", text, re.I):
             raise Need("invalid")
         if value is not None and value != getattr(sel, key):
-            if not amount_in(text, label, value):
+            if not amount_in(text, label, value) and not (a.zero_other_costs and value == 0 and key == "storage_loss_pct"):
                 raise Need("invalid")
             setattr(sel, key, value)
     for key, label in [("now", "now transport|origin transport|पहली ढुलाई"),
@@ -64,11 +66,13 @@ def scenario(sel, a, text, manual):
         value = getattr(a, key + "_transport_inr")
         previous = getattr(sel, key)
         if value is not None and (not previous or value != previous.transport_inr):
-            if not amount_in(text, label, value) or not (previous or a.zero_other_costs):
+            if not (amount_in(text, label, value) or (a.zero_other_costs and value == 0)) or not (previous or a.zero_other_costs):
                 raise Need("expenses")
             setattr(sel, key, previous.model_copy(update={"transport_inr": value}) if previous else charges(value))
-    if re.search(r"\btransport\s*(?:is|to|at|:|=)?\s*₹?\s*\d", text, re.I) and (
-            a.future_transport_inr is None and a.now_transport_inr is None):
+    if re.search(r"\btransport\s*(?:is|to|at|:|=)?\s*₹?\s*\d", text, re.I) and not any(
+            value is not None and amount_in(text, label, value) for value, label in (
+                (a.future_transport_inr, "future transport|later transport"),
+                (a.now_transport_inr, "now transport|origin transport"))):
         raise Need("expenses")
     if a.zero_other_costs:
         sel.now = sel.now or charges(0)
@@ -122,7 +126,12 @@ async def calculate(db, m, sel, a, text, settings, t, threshold):
     if result.subsequent:
         fields.append(field(t("Later observed → recalculated net", "बाद का वास्तविक भाव → शुद्ध राशि", "Baad ka actual → net"),
                             f"{price(result.subsequent.observed.modal_price)} → {rupees(result.subsequent.sale.net_inr)}"))
-    return card("simulation", title, m, inference_mode=result.inference_mode, model_version=result.model_version,
+    gross, costs, net = map(rupees, (e.future.gross_inr, e.future.expenses_inr, e.future.net_inr))
+    explanation = t(f"From {gross} in sales, subtract {costs} in expenses, including {rupees(storage)} for storage. That leaves {net}.",
+                    f"{gross} की बिक्री से {costs} खर्च घटाने पर {net} बचते हैं। इसमें {rupees(storage)} भंडारण का खर्च है।",
+                    f"{gross} ki bikri se {costs} kharch ghata kar {net} bachte hain. Ismein {rupees(storage)} storage ka hai.")
+    return card("simulation", title, m, explanation=explanation,
+                inference_mode=result.inference_mode, model_version=result.model_version,
                 target=result.target_date, fields=fields)
 
 
@@ -163,7 +172,7 @@ async def compare(db, m, sel, a, text, t):
         rows.append(field(identity(row.market), value))
     result = card("comparison", t("Same-day comparison", "एक दिन की तुलना", "Ek din ka comparison"), m,
                   fields=[field(t("User quantity", "आपकी मात्रा", "Aapki quantity"), f"{sel.quantity_q} q")],
-                  rows=rows[:12])
+                  rows=rows[:2] if not ids and re.search(r"\btwo\b", text, re.I) else rows[:12])
     if ranking.status == "missing_costs":
         raise Need("expenses", result)
     return result

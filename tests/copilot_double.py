@@ -45,6 +45,8 @@ class BrowserProvider:
         agra = {"crop": "wheat", "mandi": "agra", "origin": "2025-04-01"}
         routes = {
             "Historical wheat prices in Agra on 2025-04-01": [("get_price_history", agra)],
+            "Agra mandi mein gehun ka historical price batao.": [
+                ("get_price_history", {"crop": "gehun", "mandi": "Agra"})],
             "आगरा में गेहूं का भाव क्या था?": [("get_market_price", {"crop": "गेहूं", "mandi": "आगरा"})],
             "Explain this historical 30-day forecast.": [("get_price_forecast", {})],
             "Explain my historical selling simulation and break-even price.": [

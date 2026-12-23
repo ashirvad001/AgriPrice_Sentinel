@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.exceptions import AssistantError
 from app.ai.memory import sessions
 from app.ai.orchestrator import chat
+from app.ai.providers.diagnostics import health
 from app.ai.providers import ChatProvider, availability
 from app.ai.schemas import ChatInput, Answer
 from app.api.deps import get_current_user, get_db
@@ -58,12 +59,13 @@ async def provider_for_request(settings=Depends(get_settings)):
     if availability(settings) != "configured":
         raise AssistantError("unavailable")
     async with httpx.AsyncClient(trust_env=False) as client:
-        yield ChatProvider(settings, client)
+        yield ChatProvider(settings, client, health=health)
 
 
 def provider_status(settings=Depends(get_settings)):
     state = availability(settings)
-    return {"status": state, "available": state == "configured",
+    signal = health.state(settings) if state == "configured" else state
+    return {"status": signal, "available": signal in ("configured", "verified"),
             "provider": settings.AI_PROVIDER if state == "configured" else None}
 
 

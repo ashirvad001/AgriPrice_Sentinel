@@ -2,12 +2,13 @@
 import asyncio
 from copy import deepcopy
 import logging
+import re
 from time import monotonic
 
 from pydantic import ValidationError
 
 from .exceptions import AssistantError
-from .grounding import CROPS, SENSITIVE, UNSUPPORTED, language, mentioned, normal, render
+from .grounding import CROPS, SENSITIVE, UNSUPPORTED, language, mentioned, normal, normalize_dates, render
 from .memory import sessions
 from .prompts import evidence, messages
 from .providers import Provider
@@ -25,6 +26,9 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
     results, used, ids = [], set(), set()
     for iteration in range(MAX_ROUNDS):
         available = len(results) < settings.AI_MAX_TOOL_CALLS and iteration < MAX_ROUNDS - 1
+        # Groq strict schemas cannot be combined with tools. Keep tools open for compound questions.
+        if results and (results[-1].status != "ok" or not re.search(r"\b(and|also|then|aur)\b|और", message, re.I)):
+            available = False
         started = monotonic()
         try:
             reply = await provider.complete(thread, DEFINITIONS if available else [])
@@ -53,7 +57,13 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
                     raise AssistantError("tool_limit", 422)
                 used.add(signature)
                 async with asyncio.timeout(min(15, settings.AI_REQUEST_TIMEOUT)):
-                    result = await execute(db, settings, ctx, name, args, message)
+                    candidate = deepcopy(ctx)
+                    result = await execute(db, settings, candidate, name, args, message)
+                    # Preserve a historical scenario after a failed same-market live lookup.
+                    # Invalid or unverified financial edits must never become assumptions.
+                    if result.status not in ("invalid", "live_missing", "tool_error", "missing"):
+                        ctx.selection, ctx.identity = candidate.selection, candidate.identity
+                        ctx.history, ctx.inference_mode = candidate.history, candidate.inference_mode
             except ValidationError:
                 result = Result(tool=name, status="invalid")
             except (AssistantError, TimeoutError):
@@ -86,7 +96,7 @@ async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit
                     ctx.reset()
                     ctx.selection = deepcopy(request.selection)
                 emit("response_started", {"conversation_id": str(key), "language": ctx.language})
-                content, results = await plan(provider, db, settings, ctx, request.message, emit)
+                content, results = await plan(provider, db, settings, ctx, normalize_dates(request.message), emit)
                 text, invalid = render(ctx.language, content, results)
                 if invalid:
                     log.info("grounding_rejected")

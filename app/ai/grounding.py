@@ -1,4 +1,5 @@
 """The model can arrange approved explanations. Only our renderer can state facts."""
+from datetime import date
 import re
 
 from pydantic import ValidationError
@@ -36,6 +37,27 @@ def mentioned(value, message):
                          canonical(message)) for alias in ALIASES.get(key, (key,)))
 
 
+MONTHS = "january february march april may june july august september october november december".split()
+MONTHS_HI = "जनवरी फरवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर".split()
+
+
+def normalize_dates(text):
+    """Normalize explicit day-month-year dates before the model and the evidence checks."""
+    def parse(match):
+        day, month, year = match.groups()
+        month = month.casefold()
+        try:
+            num = MONTHS.index(month) + 1 if month in MONTHS else MONTHS_HI.index(month) + 1
+        except ValueError:
+            return match.group()
+        try:
+            return date(int(year), num, int(day)).isoformat()
+        except ValueError:
+            from .exceptions import AssistantError
+            raise AssistantError("invalid_date", 422) from None
+    return re.sub(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)?\s+([a-z\u0900-\u097f]+)\s+(\d{4})(?!\d)", parse, text, flags=re.I)
+
+
 def language(request, previous):
     if request.language != "auto":
         return request.language
@@ -48,6 +70,8 @@ def language(request, previous):
         return "hi"
     if re.search(r"\b(ka|ke|ki|karo|mein|batao|bhav|kya|gehun|pyaz|chawal|aloo|tamatar|dikhao|hai)\b", text):
         return "hinglish"
+    if re.search(r"\b(today|what|calculate|compare|show|please|how|explain)\b", text):
+        return "en"
     return previous if request.conversation_id else "en"
 
 
@@ -72,8 +96,8 @@ COPY = {
                   "कई मिलान मिले। सही मंडी, ज़िला, किस्म और ग्रेड बताएं।", "Kai matches hain. Exact mandi, district, variety aur grade batayein."),
     "date": ("Choose a reported historical date in YYYY-MM-DD and a range of at most 120 days.",
              "दर्ज ऐतिहासिक तारीख YYYY-MM-DD में और अधिकतम 120 दिन की अवधि चुनें।", "Reported date YYYY-MM-DD mein aur maximum 120 din ka range chunein."),
-    "horizon": ("Which historical horizon, 30, 60 or 90 days?", "कितने दिन का पुराना अनुमान, 30, 60 या 90?", "Kitne din ka historical forecast, 30, 60 ya 90?"),
-    "expenses": ("Provide costs in the simulator or comparison form. For simple cases specify storage per q/month, transport per lot and explicitly confirm zero other costs and loss if applicable.",
+    "horizon": ("How far ahead should I look from that date, 30, 60 or 90 days?", "कितने दिन का पुराना अनुमान, 30, 60 या 90?", "Kitne din ka historical forecast, 30, 60 ya 90?"),
+    "expenses": ("What is your monthly storage cost per quintal and your transport cost for each sale? Please include any other expenses and loss, or confirm they are zero.",
                  "सिम्युलेटर या तुलना में खर्च भरें। भंडारण प्रति क्विंटल प्रति माह और ढुलाई प्रति लॉट बताएं। बाकी खर्च और नुकसान शून्य हों तो स्पष्ट करें।",
                  "Simulator ya comparison mein kharch bharein. Storage per q/month, transport per lot dein. Baaki kharch aur loss zero hain toh confirm karein."),
     "quantity": ("How many quintals?", "कितने क्विंटल?", "Kitne quintal?"),
@@ -90,6 +114,39 @@ COPY = {
 }
 
 
+def describe_result(lang, c):
+    """Only backend fields and fixed, localized explanations can enter the answer."""
+    first = c.fields[0].value if c.fields else ""
+    day, name = c.observed, f"{c.crop} · {c.mandi}"
+    if c.kind == "catalog":
+        return tr(lang, "Here are the matching markets and their reported dates.",
+                  "मिलती मंडियाँ और उनकी दर्ज तारीखें नीचे हैं।", "Matching mandis aur unki dates neeche hain.")
+    if c.kind in ("price", "history"):
+        return tr(lang, f"{name} was reported at {first} on {day}.",
+                  f"{day} को {c.mandi} मंडी में {c.crop} का भाव {first} था।",
+                  f"{day} ko {c.mandi} mandi mein {c.crop} ka bhav {first} tha.")
+    heading = f"{c.title} · {name} · {day}"
+    if c.kind == "forecast":
+        line = tr(lang, f"The model estimated {first} for {c.target}.",
+                  f"मॉडल ने {c.target} के लिए {first} का अनुमान लगाया था।",
+                  f"Model ka {c.target} ke liye anumaan {first} tha.")
+        if c.inference_mode == "replay" and len(c.fields) == 5:
+            actual = c.fields[-1].value
+            line += tr(lang, f" The reported price was {actual}.", f" दर्ज भाव {actual} था।",
+                       f" Actual bhav {actual} tha.")
+    elif c.kind == "comparison":
+        return tr(lang, f"These mandis reported the same crop, variety and grade on {day}.",
+                  f"{day} को इन मंडियों में एक ही फसल, किस्म और ग्रेड के भाव दर्ज हुए।",
+                  f"{day} ko in mandis mein same crop, variety aur grade ke bhav mile.")
+    elif c.kind == "break_even":
+        line = tr(lang, f"At {first} on {c.target}, your net proceeds would match the original sale after costs.",
+                  f"{c.target} को {first} का भाव मिलने पर खर्च के बाद मूल बिक्री जितनी राशि बचती।",
+                  f"{c.target} ko {first} par kharch ke baad pehli bikri jitna paisa bachta.")
+    else:
+        line = c.explanation or first
+    return heading + "\n" + line
+
+
 def render(lang, content, results):
     invalid = False
     try:
@@ -102,16 +159,17 @@ def render(lang, content, results):
     for result in results:
         c = result.card
         if c:
-            first = c.fields[0] if c.fields else None
-            line = f"{c.title} · {c.identity}"
-            if c.observed:
-                line += f" · {c.observed}"
-            if first:
-                line += f" — {first.label} {first.value}"
-            lines.append(line)
+            lines.append(describe_result(lang, c))
         if result.status != "ok":
-            lines.append(tr(lang, *COPY[result.status]))
+            if result.tool == "compare_mandis" and result.status == "expenses":
+                lines.append(tr(lang, "What would transport and other expenses cost for each mandi?",
+                                "हर मंडी तक ढुलाई और बाकी खर्च कितने होंगे?",
+                                "Har mandi tak transport aur baaki kharch kitna hoga?"))
+            else:
+                lines.append(tr(lang, *COPY[result.status]))
     for key in sections:
+        if results and (key == "app" or any(r.status != "ok" for r in results)):
+            continue
         if key in ("app", "costs", "forecast") or (not results and key in ("clarify", "unavailable")):
             lines.append(tr(lang, *COPY["market" if key == "clarify" else key]))
     if any(r.card for r in results):

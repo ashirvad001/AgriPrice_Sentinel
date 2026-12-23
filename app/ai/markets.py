@@ -39,7 +39,7 @@ def price(value):
 
 
 def card(kind, title, m, **kwargs):
-    return Card(kind=kind, title=title, identity=identity(m), observed=m.date, source=m.source,
+    return Card(kind=kind, title=title, identity=identity(m), crop=m.crop, mandi=m.mandi, observed=m.date, source=m.source,
                 freshness=m.freshness, inference_mode=kwargs.pop("inference_mode",
                 "live" if m.source == LIVE else "historical"), **kwargs)
 
