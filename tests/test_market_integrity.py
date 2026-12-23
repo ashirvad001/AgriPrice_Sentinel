@@ -268,3 +268,59 @@ async def test_bounded_feed_failure_never_echoes_credentials(failure, monkeypatc
             await page(client, {"api-key": "fixture-private"}, retries=2)
     assert "fixture-private" not in str(exc.value)
     assert len(calls) == (3 if failure == "timeout" else 1)
+
+
+async def test_manual_csv_and_parquet(target, tmp_path):
+    from app.database import RawPrice
+    from app.repositories.market_repository import save_batch, resolve_series
+    from scripts.import_official import import_file
+    from app.repositories.forecast_repository import ForecastRepository
+    await upgrade(target)
+    source = "agmarknet.gov.in"
+    csv = tmp_path/"export.csv"
+    csv.write_text("Commodity,State,District,Market,Arrival Date,Min Price,Modal Price,Max Price\n"
+                   "Wheat,Punjab,Central,Market Alpha,30/09/2025,1000,1100,1400\n")
+    pqfile = tmp_path/"export.parquet"
+    async with AsyncSession(target, expire_on_commit=False) as db:
+        with pytest.raises(ValueError, match="unit"):
+            await import_file(db, csv, source, apply=True)
+        preview = await import_file(db, csv, source, unit="INR/quintal")
+        assert preview["dry_run"] and preview["inserted"] == 1
+        async with db.begin():
+            assert not await db.scalar(select(func.count()).select_from(RawPrice))
+        await import_file(db, csv, source, unit="INR/quintal", apply=True)
+        pq.write_table(pa.Table.from_pylist([row(unit="INR/quintal"), row("Market Beta", unit="Rs/Quintal")]), pqfile)
+        result = await import_file(db, pqfile, source, apply=True)
+        assert result["inserted"] == result["skipped"] == 1
+        assert (await import_file(db, pqfile, source, apply=True))["skipped"] == 2
+        async with db.begin():
+            a = await db.scalar(select(RawPrice).where(RawPrice.market=="market alpha"))
+            assert a.source == "manual-unverified:agmarknet.gov.in"
+            assert a.raw_data["verification"] == "manual_unverified"
+            assert a.raw_data["file_sha256"] == preview["sha256"]
+            assert await resolve_series(db,"Wheat","Market Alpha") == a.series_id
+            assert await ForecastRepository(db).fetch_historical_prices("Wheat","Market Alpha",3650) == []
+            assert (await save_batch(db,[observation(row(modal=1200), LIVE)]))["updated"] == 1
+        assert (await import_file(db, csv, source, unit="INR/quintal", apply=True))["skipped"] == 1
+        async with db.begin():
+            assert await db.scalar(select(RawPrice.modal_price).where(RawPrice.source==LIVE)) == 1200
+        rows = [row("New "+str(i),unit="INR/quintal") for i in range(250)]
+        pq.write_table(pa.Table.from_pylist(rows+[row("Market Beta",modal=1300,unit="INR/quintal")]), pqfile)
+        with pytest.raises(ValueError, match="conflicting"):
+            await import_file(db, pqfile, source, apply=True)
+        assert await db.scalar(select(func.count()).select_from(RawPrice)) == 2
+
+
+def test_manual_import_rejects_inconsistent_metadata(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "test"*12)
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    from scripts.import_official import validate, headers
+    with pytest.raises(ValueError):
+        headers(["arrival_date", "Arrival Date"])
+    with pytest.raises(ValueError):
+        validate(row(), "", "INR/quintal", {})
+    for wrong in ({"source":"unverified"}, {"arrival_date":"2099-01-01"}, {"synthetic":"true"},
+                  {"market":""}, {"state":""}, {"arrival_date":None}, {"commodity_code":1.5},
+                  {"date":"2023-01-01"}, {"unit":"INR/kg"}, {"price_unit":"USD/lb"}):
+        with pytest.raises(ValueError):
+            validate(row(**wrong), "data.gov.in", "INR/quintal", {})

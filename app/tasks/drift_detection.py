@@ -25,16 +25,16 @@ def _get_prices_for_window(engine, crop: str, mandi: str, start: date, end: date
     """Fetch prices for a specific date window."""
     from sqlalchemy import select
     from app.database import RawPrice
-    from app.repositories.market_repository import matched
+    from app.repositories.market_repository import exclude_manual, matched
 
-    scope = matched(crop, mandi)
+    scope = matched(crop, mandi, include_manual=False)
     try:
         with engine.connect() as conn:
             keys = conn.scalars(select(RawPrice.series_id).where(*scope).distinct().limit(2)).all()
             if len(keys) != 1:
                 return pd.DataFrame()
             query = select(RawPrice.fetch_date, RawPrice.modal_price).where(
-                RawPrice.series_id == keys[0], RawPrice.fetch_date.between(start, end)
+                RawPrice.series_id == keys[0], exclude_manual(RawPrice), RawPrice.fetch_date.between(start, end)
             ).order_by(RawPrice.fetch_date)
             return pd.read_sql(query, conn)
     except Exception as e:

@@ -119,12 +119,13 @@ def _load_crop_data(session: Session, crop: str, mandi: str, years: int = 3) -> 
     if session is not None:
         cutoff = date.today() - timedelta(days=years * 365)
         from app.database import RawPrice
-        from app.repositories.market_repository import matched, AmbiguousMarket
-        keys = session.scalars(select(RawPrice.series_id).where(*matched(crop, mandi)).distinct().limit(2)).all()
+        from app.repositories.market_repository import matched, AmbiguousMarket, exclude_manual
+        keys = session.scalars(select(RawPrice.series_id).where(
+            *matched(crop, mandi, include_manual=False)).distinct().limit(2)).all()
         if len(keys) > 1:
             raise AmbiguousMarket("Refusing to combine distinct market series")
         rows = session.execute(select(RawPrice.fetch_date, RawPrice.raw_data)
-                               .where(RawPrice.series_id == keys[0], RawPrice.fetch_date >= cutoff)
+                               .where(RawPrice.series_id == keys[0], exclude_manual(RawPrice), RawPrice.fetch_date >= cutoff)
                                .order_by(RawPrice.fetch_date)).all() if keys else []
 
         if rows:

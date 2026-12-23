@@ -60,17 +60,8 @@ def make_series(values):
     return hashlib.sha256(json.dumps(list(values), ensure_ascii=False).encode()).hexdigest()
 
 
-def observation(record, source, *, filename=None):
-    if not isinstance(record, dict):
-        raise ValueError("invalid record")
-    raw = {str(k).strip().lower(): v for k, v in record.items()}
-    for flag in ("is_interpolated", "interpolated", "synthetic", "is_synthetic", "is_imputed", "imputed"):
-        if flag in raw and str(raw[flag]).lower() not in ("false", "0", "0.0"):
-            raise ValueError("unobserved price")
-    if any(word in str(raw.get("source", "")).lower() for word in ("synthetic", "demo", "imputed", "interpolated")):
-        raise ValueError("unobserved price")
-    if raw.get("unit", UNIT) not in (UNIT, "Rs./quintal", "Rs/Quintal"):
-        raise ValueError("unexpected units")
+def observation_names(raw):
+    """Apply identical six-part identity rules to ingestion and archive dictionaries."""
     names = {}
     for key in FIELDS:
         aliases = {"crop": ("commodity", "crop"), "market": ("market", "market_name", "mandi")}.get(key, (key,))
@@ -86,6 +77,21 @@ def observation(record, source, *, filename=None):
         if len(canonical(value)) > (100 if key in ("crop", "state") else 200) or "\x00" in value:
             raise ValueError("invalid " + key)
         names[key] = value
+    return names
+
+
+def observation(record, source, *, filename=None):
+    if not isinstance(record, dict):
+        raise ValueError("invalid record")
+    raw = {str(k).strip().lower(): v for k, v in record.items()}
+    for flag in ("is_interpolated", "interpolated", "synthetic", "is_synthetic", "is_imputed", "imputed"):
+        if flag in raw and str(raw[flag]).lower() not in ("false", "0", "0.0"):
+            raise ValueError("unobserved price")
+    if any(word in str(raw.get("source", "")).lower() for word in ("synthetic", "demo", "imputed", "interpolated")):
+        raise ValueError("unobserved price")
+    if raw.get("unit", UNIT) not in (UNIT, "Rs./quintal", "Rs/Quintal"):
+        raise ValueError("unexpected units")
+    names = observation_names(raw)
     day = parse_day(raw.get("arrival_date", raw.get("date")))
     try:
         prices = {k: float(raw[k]) for k in PRICES if not isinstance(raw.get(k), bool)}

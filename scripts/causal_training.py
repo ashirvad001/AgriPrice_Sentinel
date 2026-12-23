@@ -24,12 +24,18 @@ def training_references():
 CHECKS = []
 
 
-def query_data(con, start, end, target, max_rows):
-    h = {f"target_{n}d": n for n in HORIZONS}[target]
+def development_bounds(start, end):
+    """Shared date fence for both frozen-contract and calendar-only fits."""
     start, end = date.fromisoformat(str(start)[:10]), date.fromisoformat(str(end)[:10])
+    start = max(start, date.fromisoformat(WARMUP_END))
     if not start < end <= TEST:
         raise ValueError("Selection can only access development periods")
-    start = max(start, date.fromisoformat(WARMUP_END))
+    return start, end
+
+
+def query_data(con, start, end, target, max_rows):
+    h = {f"target_{n}d": n for n in HORIZONS}[target]
+    start, end = development_bounds(start, end)
     folder = Path(os.environ["XGB_DEVELOPMENT_DATA"])
     files = sorted(folder.glob("train-*.parquet"))
     if end > VALID:

@@ -10,7 +10,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.market_data import today
-from app.repositories.market_repository import resolve_series
+from app.repositories.market_repository import exclude_manual, resolve_series
 
 from app.database import RawPrice
 from app.api.deps import cache_get, cache_set
@@ -37,10 +37,10 @@ class ForecastRepository:
         Return a chronological list of {date, modal_price, min_price, max_price, …}
         dicts from the raw_prices table.
         """
-        key = await resolve_series(self.db, crop, mandi, series_id=self.series_id)
+        key = await resolve_series(self.db, crop, mandi, series_id=self.series_id, include_manual=False)
         if key is None:
             return []
-        stmt = (select(RawPrice).where(RawPrice.series_id == key,
+        stmt = (select(RawPrice).where(RawPrice.series_id == key, exclude_manual(RawPrice),
                 RawPrice.fetch_date.between(today() - timedelta(days=days - 1), today()))
                 .order_by(RawPrice.fetch_date))
         records = []

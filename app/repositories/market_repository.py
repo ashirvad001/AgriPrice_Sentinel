@@ -6,15 +6,24 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.database import RawPrice
-from app.market_data import IDENTITY, PRICES, LIVE, HISTORY, canonical, today
+from app.market_data import IDENTITY, PRICES, LIVE, canonical, today
+
+MANUAL_PREFIX = "manual-unverified:"
+
+
+def exclude_manual(model):
+    return ~model.source.startswith(MANUAL_PREFIX)
 
 
 class AmbiguousMarket(ValueError):
     pass
 
 
-def matched(crop=None, market=None, *, state=None, district=None, variety=None, grade=None, series_id=None):
+def matched(crop=None, market=None, *, state=None, district=None, variety=None, grade=None,
+            series_id=None, include_manual=True):
     filters = [RawPrice.fetch_date <= today()]
+    if not include_manual:
+        filters.append(exclude_manual(RawPrice))
     for key, value in (("crop", crop), ("market", market), ("state", state), ("district", district),
                        ("variety", variety), ("grade", grade)):
         if value is not None:
@@ -73,7 +82,7 @@ async def save_batch(db, records, *, dry_run=False, seen=None):
             if prior[1] == prices(item) and (prior[0] == item["source"] or item["source"] != LIVE):
                 stats["skipped"] += 1
                 continue
-            if item["source"] == HISTORY:
+            if item["source"] != LIVE:
                 # Never overwrite a live correction or silently merge contradictory archives.
                 stats["skipped" if prior[0] == LIVE else "rejected"] += 1
                 continue

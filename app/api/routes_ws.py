@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.database import RawPrice, AsyncSessionLocal
 from app.market_data import today, freshness
-from app.repositories.market_repository import resolve_series, AmbiguousMarket
+from app.repositories.market_repository import resolve_series, AmbiguousMarket, exclude_manual
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ws", tags=["WebSockets"])
@@ -27,11 +27,11 @@ async def websocket_endpoint(websocket: WebSocket, crop: str, mandi: str, series
     try:
         while True:
             async with AsyncSessionLocal() as db:
-                key = await resolve_series(db, crop, mandi, series_id=series_id)
+                key = await resolve_series(db, crop, mandi, series_id=series_id, include_manual=False)
                 if not key:
                     await websocket.close(code=1008, reason="Market unavailable")
                     return
-                row = await db.scalar(select(RawPrice).where(RawPrice.series_id == key,
+                row = await db.scalar(select(RawPrice).where(RawPrice.series_id == key, exclude_manual(RawPrice),
                     RawPrice.fetch_date <= today()).order_by(RawPrice.fetch_date.desc()).limit(1))
                 if row and (row.fetch_date, row.modal_price) != previous:
                     await websocket.send_json({
