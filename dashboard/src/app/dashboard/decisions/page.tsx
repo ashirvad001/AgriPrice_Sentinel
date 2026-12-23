@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { MessageCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { ArrowLeft, Calculator, FlaskConical, History, Landmark, SlidersHorizontal, Sprout } from "lucide-react";
@@ -90,6 +91,7 @@ export default function DecisionPage() {
     <div className="border-b border-slate-800 bg-slate-900/60">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-4 sm:px-8">
         <Link href="/" className="flex items-center gap-2 text-sm font-semibold"><Sprout className="text-emerald-400" size={21}/>AgriPrice Sentinel</Link>
+        <Link href="/dashboard/assistant" className="flex items-center gap-1 text-sm text-emerald-300"><MessageCircle size={16}/> AgriAI Copilot</Link>
         <Link href="/dashboard" className="flex items-center gap-1.5 text-sm text-slate-300 hover:text-emerald-300"><ArrowLeft size={16}/> Dashboard</Link>
       </div>
     </div>

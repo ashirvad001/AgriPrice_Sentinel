@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AskAgriAI } from "@/components/AskAgriAI";
 import { ArrowRight, CalendarDays, ChevronDown, History, RotateCcw, Scale } from "lucide-react";
 import { initial, prettyDate, rupees, signed, useSimulation, type Result, type Draft } from "@/lib/decisions";
 import { NumberField, QueryNotice, action, card, costKeys, costNames, eyebrow, valid, validCosts } from "./controls";
@@ -99,6 +100,9 @@ export default function Simulator({ series, origin, manual }: { series: string; 
         <h2 className="font-semibold">{manual ? "What-if assumptions" : "Sale assumptions"}</h2>
         <button className="flex items-center gap-1 text-xs font-medium text-emerald-300 hover:underline" onClick={reset}><RotateCcw size={13}/> Reset</button>
       </div>
+      {result?.estimate && <AskAgriAI label={`${result.market.mandi} · ${origin} · ${draft.quantity_q} q with my expenses`}
+        selection={{ ...draft, series_id: series, origin, ...(manual ? { hypothetical_price: price } : {}) }}
+        question={manual ? "Explain my hypothetical selling scenario." : "Explain my historical selling simulation and break-even price."}/>}
       {manual && <div className="space-y-2">
         <NumberField name="Hypothetical future price (₹/q)" value={price} kind="price" onChange={setPrice}/>
         <p className="text-xs text-amber-200">Your input only. This view makes no ML prediction.</p>

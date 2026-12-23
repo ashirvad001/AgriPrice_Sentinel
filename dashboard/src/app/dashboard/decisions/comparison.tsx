@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AskAgriAI } from "@/components/AskAgriAI";
 import { ChevronLeft, ChevronRight, MapPin, X } from "lucide-react";
 import { emptyCosts, identity, prettyDate, rupees, signed, useRanking, type Comparison, type Costs } from "@/lib/decisions";
 import { PriceChart } from "./charts";
@@ -35,6 +36,9 @@ function MarketPage({ request, prev, next }: { request: Comparison; prev: () => 
           <p className="mt-1 text-xs text-slate-300">{reference.crop} · {reference.variety || "Unspecified variety"} · {reference.grade || "Unspecified grade"} · {prettyDate(reference.date)} · {reference.source} · {reference.freshness === "stale" ? "Stale for live use" : reference.freshness}</p>
         </div>
         <span className="flex items-center gap-2 text-sm text-sky-300"><MapPin size={15}/> Reference · {reference.mandi}</span>
+        {ready && <AskAgriAI selection={{...request,quantity_q:quantity,quotes}}
+          label={`${reference.mandi} · ${quantity} q · ${quotes.length} cost schedules`}
+          question="Compare matching mandis for this lot using my entered costs."/>}
       </div>
       <div className="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
         <NumberField name="Quantity (quintals)" value={quantity} onChange={setQuantity} kind="quantity"/>

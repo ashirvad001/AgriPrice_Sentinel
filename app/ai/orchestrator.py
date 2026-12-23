@@ -1,0 +1,116 @@
+"""A bounded function-calling turn with a single grounded output boundary."""
+import asyncio
+from copy import deepcopy
+import logging
+from time import monotonic
+
+from pydantic import ValidationError
+
+from .exceptions import AssistantError
+from .grounding import CROPS, SENSITIVE, UNSUPPORTED, language, mentioned, normal, render
+from .memory import sessions
+from .prompts import evidence, messages
+from .providers import Provider
+from .schemas import Answer, ChatInput, Result
+from .tools import DEFINITIONS, REGISTRY, execute
+
+log = logging.getLogger("agriai")
+MAX_ROUNDS = 4
+
+
+async def plan(provider: Provider, db, settings, ctx, message, emit):
+    if UNSUPPORTED.search(message):
+        return '{"sections":["unavailable"]}', []
+    thread = messages(ctx, message)
+    results, used, ids = [], set(), set()
+    for iteration in range(MAX_ROUNDS):
+        available = len(results) < settings.AI_MAX_TOOL_CALLS and iteration < MAX_ROUNDS - 1
+        started = monotonic()
+        try:
+            reply = await provider.complete(thread, DEFINITIONS if available else [])
+        except BaseException:
+            log.info("provider_failure elapsed_ms=%d", (monotonic()-started)*1000)
+            raise
+        log.info("provider_success elapsed_ms=%d", (monotonic()-started)*1000)
+        if not reply.tool_calls:
+            return reply.content, results
+        if not available or len(reply.tool_calls) > settings.AI_MAX_TOOL_CALLS - len(results):
+            raise AssistantError("tool_limit", 422)
+        thread.append(reply.model_dump(include={"role", "tool_calls"}))
+        for call in reply.tool_calls:
+            name = call.function.name
+            if name not in REGISTRY:
+                raise AssistantError("tool_denied", 422)
+            if call.id in ids:
+                raise AssistantError("tool_limit", 422)
+            ids.add(call.id)
+            emit("tool_started", {"tool": name})
+            started = monotonic()
+            try:
+                args = REGISTRY[name][0].model_validate_json(call.function.arguments)
+                signature = (name, args.model_dump_json(exclude_none=True))
+                if signature in used:
+                    raise AssistantError("tool_limit", 422)
+                used.add(signature)
+                async with asyncio.timeout(min(15, settings.AI_REQUEST_TIMEOUT)):
+                    result = await execute(db, settings, ctx, name, args, message)
+            except ValidationError:
+                result = Result(tool=name, status="invalid")
+            except (AssistantError, TimeoutError):
+                raise
+            except Exception:
+                result = Result(tool=name, status="tool_error")
+            finally:
+                # Release read transactions before waiting on provider I/O.
+                await db.rollback()
+            log.info("tool=%s status=%s elapsed_ms=%d", name, result.status, (monotonic()-started)*1000)
+            emit("tool_completed", {"tool": name, "status": result.status})
+            results.append(result)
+            thread.append({"role": "tool", "tool_call_id": call.id, "content": evidence(result)})
+    raise AssistantError("tool_limit", 422)
+
+
+async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit=lambda *args: None):
+    started = monotonic()
+    outcome = "cancelled"
+    try:
+        if SENSITIVE.search(request.message):
+            raise AssistantError("private_input", 422)
+        with sessions.lease(owner, request.conversation_id, settings.AI_REQUESTS_PER_MINUTE) as (key, entry):
+            async with asyncio.timeout(settings.AI_REQUEST_TIMEOUT):
+                ctx = deepcopy(entry.context)
+                ctx.language = language(request, ctx.language)
+                if request.selection or any(mentioned(crop, request.message)
+                        and normal(ctx.identity.get("crop", "")) != crop
+                        for crop in CROPS):
+                    ctx.reset()
+                    ctx.selection = deepcopy(request.selection)
+                emit("response_started", {"conversation_id": str(key), "language": ctx.language})
+                content, results = await plan(provider, db, settings, ctx, request.message, emit)
+                text, invalid = render(ctx.language, content, results)
+                if invalid:
+                    log.info("grounding_rejected")
+                answer = Answer(conversation_id=key, language=ctx.language, text=text, results=results)
+                ctx.history.extend(f"{r.tool}/{r.status}" for r in results)
+                ctx.history = ctx.history[-settings.AI_MAX_HISTORY_MESSAGES:]
+                for start in range(0, len(text), 42):
+                    emit("text_delta", {"text": text[start:start+42]})
+                    await asyncio.sleep(0)
+                for result in results:
+                    emit("structured_result", result.model_dump(mode="json"))
+                entry.context = ctx
+                outcome = "success"
+                emit("response_completed", {"conversation_id": str(key), "active_advice": False})
+                return answer
+    except TimeoutError:
+        outcome = "timeout"
+        raise AssistantError("timeout", 504) from None
+    except AssistantError as exc:
+        outcome = exc.code
+        raise
+    except Exception:
+        outcome = "internal_error"
+        raise AssistantError("assistant_failed", 500) from None
+    finally:
+        log.info("assistant=%s elapsed_ms=%d tokens=%d", outcome, (monotonic()-started)*1000,
+                 getattr(provider, "tokens", 0))

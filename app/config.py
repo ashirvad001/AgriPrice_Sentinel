@@ -10,7 +10,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -108,6 +108,23 @@ class Settings(BaseSettings):
     KERAS_MODEL_VERSION: str = ""
     XGBOOST_BUNDLE: str = "data/xgboost-bundle"
     DECISION_REPLAY_BUNDLE: str | None = None  # Optional, pinned historical research package only
+
+    AI_ENABLED: bool = False
+    AI_PROVIDER: Literal["groq", "openai"] = "groq"
+    AI_MODEL: str = Field(default="", max_length=160)
+    GROQ_API_KEY: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
+    OPENAI_API_KEY: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
+    AI_TEMPERATURE: float | None = Field(default=0.1, ge=0, le=2)
+    AI_MAX_OUTPUT_TOKENS: int = Field(default=600, ge=64, le=4096)
+    AI_REQUEST_TIMEOUT: float = Field(default=35, ge=1, le=120)
+    AI_MAX_TOOL_CALLS: int = Field(default=5, ge=1, le=10)
+    AI_MAX_HISTORY_MESSAGES: int = Field(default=8, ge=1, le=24)
+    AI_REQUESTS_PER_MINUTE: int = Field(default=10, ge=1, le=60)
+
+    @field_validator("AI_TEMPERATURE", mode="before")
+    @classmethod
+    def optional_temperature(cls, value):
+        return None if value == "" else value
 
     # ML Model Constants
     SEQUENCE_LENGTH: int = Field(default=60, description="LSTM input sequence length")

@@ -7,7 +7,7 @@ const port = 3101;
 const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
-  testDir: pilot ? "./tests/pilot" : "./tests/e2e",
+  testDir: pilot ? (process.env.COPILOT_TEST === "1" ? "./tests/copilot" : "./tests/pilot") : "./tests/e2e",
   forbidOnly: !!process.env.CI,
   workers: 2,
   reporter: "list",

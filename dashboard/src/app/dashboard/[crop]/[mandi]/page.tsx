@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Calculator } from "lucide-react";
+import { AskAgriAI } from "@/components/AskAgriAI";
 import { useParams, useSearchParams } from "next/navigation";
 import { MarketStatus } from "@/components/MarketStatus";
 import CropMandiSelector from "@/components/CropMandiSelector";
@@ -102,6 +103,14 @@ export default function DashboardPage() {
             href={{ pathname: "/dashboard/decisions", query: { series_id: seriesId, origin: origin || undefined } }}>
             <Calculator size={16}/> Decision Assistant
           </Link>
+          <Link className="px-2 text-emerald-300" href="/dashboard/assistant">AgriAI Copilot</Link>
+          {seriesId && (!replay || (origin && sparse)) && <AskAgriAI
+            label={`${cropStr} · ${mandiStr} · ${origin || "market"}`}
+            selection={replay ? {series_id:seriesId, origin, replay:true, horizon_days:horizon}
+              : {series_id:seriesId, mode:selected?.source === "data.gov.in" ? "live" : "historical"}}
+            question={replay ? `Explain this historical ${horizon}-day forecast.`
+              : selected?.source === "data.gov.in" ? "Is there a verified price today?" : "Show this market’s historical prices."}/>
+          }
           {replay && <>
             <label>Prepared dates <select className="ml-2 rounded-lg bg-slate-800 px-3 py-2 max-w-full"
               value={windows.data?.findIndex(w => w.series_id === seriesId && w.forecast_origin === origin) ?? -1}
