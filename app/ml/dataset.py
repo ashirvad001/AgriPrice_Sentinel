@@ -151,7 +151,17 @@ class MandiDataset(IterableDataset):
         Query all rows for one (Commodity, Market) pair within the split
         date range, scale features, and yield sliding-window sequences.
         """
-        col_list = ", ".join(f'"{c}"' for c in self.select_cols)
+        columns = []
+        for name in self.select_cols:
+            if name in TARGET_COLUMNS:
+                h = int(name.split("_")[1][:-1])
+                columns.append(
+                    f"CASE WHEN Arrival_Date + INTERVAL {h} DAY < TIMESTAMP '{self.date_end}' "
+                    f"AND is_interpolated = 0 THEN {name} END AS {name}"
+                )
+            else:
+                columns.append(f'"{name}"')
+        col_list = ", ".join(columns)
         query = f"""
             SELECT {col_list}
             FROM '{self.parquet_path}'
@@ -186,7 +196,7 @@ class MandiDataset(IterableDataset):
         for j, col_name in enumerate(self.target_cols):
             raw = rows[col_name]
             if raw is not None:
-                vals = raw.astype(np.float64)
+                vals = np.ma.filled(raw.astype(np.float64), np.nan)
                 target_matrix[:, j] = np.where(np.isnan(vals), np.nan, vals).astype(np.float32)
 
         # Apply scaling

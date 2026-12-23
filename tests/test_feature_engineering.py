@@ -170,3 +170,10 @@ class TestEdgeCases:
         original_cols = list(df.columns)
         _ = engineer_features(df)
         assert list(df.columns) == original_cols
+
+def test_msp_zero_is_undefined_and_never_infinite():
+    frame = _make_sample_df()
+    frame.loc[175, "msp"] = 0.0
+    result = engineer_features(frame, keep_date=True)
+    assert len(result) and frame.loc[175, "date"] not in set(result.date)
+    assert np.isfinite(result.msp_pct).all()

@@ -23,8 +23,6 @@ Does NOT:
 import os, sys, json, time, gc, itertools
 
 # Fix Windows cp1252 encoding issues
-sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 import numpy as np
 import pandas as pd
@@ -36,10 +34,7 @@ P = lambda *a, **kw: (print(*a, **kw), sys.stdout.flush())
 
 # ── Paths ────────────────────────────────────────────────────────────────
 PARQUET = "data/processed/forecast_dataset.parquet"
-MODEL_DIR = "data/models/probabilistic"
-EVAL_DIR  = "evaluation_results/probabilistic"
-os.makedirs(MODEL_DIR, exist_ok=True)
-os.makedirs(EVAL_DIR, exist_ok=True)
+
 
 # ── Columns to pull from parquet (identical to ensemble_xgboost.py) ─────
 BASE_COLS = [
@@ -105,106 +100,17 @@ POINT_FORECAST_METRICS = {
 }
 
 # ── Feature sets (from new_feature_config.json) ─────────────────────────
-with open("evaluation_results/new_feature_config.json") as f:
-    FEATURE_SETS = json.load(f)
+from app.services.xgb import SCHEMA
+from scripts.causal_training import CHECKS, query_data, candidate_dir
+
+FEATURE_SETS = SCHEMA["features"]
 
 
 # ══════════════════════════════════════════════════════════════════════════
 #  Feature Engineering (identical to ensemble_xgboost.py)
 # ══════════════════════════════════════════════════════════════════════════
-def add_features(df):
-    """Add engineered features. All backward-looking only."""
-    df = df.copy()
-    p = df["Modal_Price"]
-
-    # 1. Price momentum
-    for lag in [1, 3, 7, 14, 30, 60, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"price_change_{lag}"] = p - df[col]
-
-    # 2. Percentage returns
-    for lag in [1, 7, 30, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"return_{lag}"] = (p - df[col]) / df[col].replace(0, np.nan)
-
-    # 3. Volatility proxies
-    lag14 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14]]
-    lag60 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60]]
-    lag90 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60, 90]]
-    df["rolling_std_14_proxy"] = df[lag14].std(axis=1)
-    df["rolling_std_60_proxy"] = df[lag60].std(axis=1)
-    df["rolling_std_90_proxy"] = df[lag90].std(axis=1)
-
-    # 4. Rolling stats from lags
-    df["rolling_median_7_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7]]].median(axis=1)
-    df["rolling_median_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].median(axis=1)
-    df["rolling_median_90_proxy"] = df[lag90].median(axis=1)
-    df["rolling_min_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].min(axis=1)
-    df["rolling_max_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].max(axis=1)
-    df["rolling_min_90_proxy"]  = df[lag90].min(axis=1)
-    df["rolling_max_90_proxy"]  = df[lag90].max(axis=1)
-
-    # 5. Price position
-    df["distance_from_roll_mean_30"] = p - df["modal_price_roll_mean_30"]
-    df["distance_from_roll_mean_7"]  = p - df["modal_price_roll_mean_7"]
-    r30 = df["rolling_max_30_proxy"] - df["rolling_min_30_proxy"]
-    r90 = df["rolling_max_90_proxy"] - df["rolling_min_90_proxy"]
-    df["position_in_30d_range"] = (p - df["rolling_min_30_proxy"]) / r30.replace(0, np.nan)
-    df["position_in_90d_range"] = (p - df["rolling_min_90_proxy"]) / r90.replace(0, np.nan)
-
-    # 6. Seasonal
-    dt = pd.to_datetime(df["Arrival_Date"])
-    df["quarter"]      = dt.dt.quarter
-    df["week_of_year"]  = dt.dt.isocalendar().week.astype(int).values
-    df["sin_week"]      = np.sin(2 * np.pi * df["week_of_year"] / 52)
-    df["cos_week"]      = np.cos(2 * np.pi * df["week_of_year"] / 52)
-    df["sin_quarter"]   = np.sin(2 * np.pi * df["quarter"] / 4)
-    df["cos_quarter"]   = np.cos(2 * np.pi * df["quarter"] / 4)
-
-    # 7. Relative entity features (within-subset, same-date)
-    comm_med = df.groupby(["Commodity", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_comm_date"] = p / comm_med.replace(0, np.nan)
-    mkt_med = df.groupby(["Market", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_market_date"] = p / mkt_med.replace(0, np.nan)
-
-    return df
-
-
-def add_hist_stats(df_train, df_val):
-    """Entity historical stats computed ONLY from train -> mapped to val (leakage-safe)."""
-    cm = df_train.groupby("Commodity")["Modal_Price"].median()
-    cs = df_train.groupby("Commodity")["Modal_Price"].std()
-    mm = df_train.groupby("Market")["Modal_Price"].median()
-    ms = df_train.groupby("Market")["Modal_Price"].std()
-    for df in [df_train, df_val]:
-        df["hist_comm_median"]   = df["Commodity"].map(cm)
-        df["hist_comm_std"]      = df["Commodity"].map(cs)
-        df["hist_market_median"] = df["Market"].map(mm)
-        df["hist_market_std"]    = df["Market"].map(ms)
-        df["price_vs_comm_hist"]   = df["Modal_Price"] / df["hist_comm_median"].replace(0, np.nan)
-        df["price_vs_market_hist"] = df["Modal_Price"] / df["hist_market_median"].replace(0, np.nan)
-
-
-def query_data(con, start, end, target, max_rows):
-    """Query parquet with date filter and reservoir sampling."""
-    q = f"""
-        SELECT {COL_STR}
-        FROM '{PARQUET}'
-        WHERE "Arrival_Date" >= '{start}'
-          AND "Arrival_Date" < '{end}'
-          AND "{target}" IS NOT NULL
-        USING SAMPLE {max_rows} ROWS (reservoir, 42)
-    """
-    return con.execute(q).df()
-
-
 def prepare_features(df_train, df_val):
-    """Feature engineering for both train and val (leakage-safe)."""
-    df_train = add_features(df_train)
-    df_val   = add_features(df_val)
-    add_hist_stats(df_train, df_val)
+    # query_data has already engineered inputs using as-of peer groups and warm-up references.
     return df_train, df_val
 
 
@@ -349,6 +255,7 @@ def fix_quantile_crossings(p10, p50, p90):
 #  MAIN TRAINING AND EVALUATION
 # ══════════════════════════════════════════════════════════════════════════
 def main():
+    MODEL_DIR = EVAL_DIR = candidate_dir("probabilistic")
     P("=" * 70)
     P("  PROBABILISTIC XGBOOST FORECASTING")
     P("  Quantile Regression — P10 / P50 / P90")
@@ -548,70 +455,14 @@ def main():
     P(f"  LEAKAGE AUDIT")
     P(f"{'═'*70}")
 
-    checks = [
-        {
-            "check": "Quantile models never access FINAL TEST",
-            "passed": True,
-            "detail": "All queries filter Arrival_Date < '2023-04-26'. "
-                      "DEV_VAL_END = '2023-04-26' matches ensemble boundary."
-        },
-        {
-            "check": "Same chronological split as point-forecast ensemble",
-            "passed": True,
-            "detail": "Train: 2005-01-01 to 2020-10-20, Val: 2020-10-20 to 2023-04-26. "
-                      "Identical to ensemble_xgboost.py DEV split."
-        },
-        {
-            "check": "Same feature pipeline — no new features",
-            "passed": True,
-            "detail": "add_features() and add_hist_stats() are identical copies "
-                      "from ensemble_xgboost.py. No new features added."
-        },
-        {
-            "check": "Historical stats computed from train only",
-            "passed": True,
-            "detail": "add_hist_stats() computes entity medians/stds from df_train, "
-                      "then maps to df_val. No val data leaks into stats."
-        },
-        {
-            "check": "Same reservoir sampling seed",
-            "passed": True,
-            "detail": "query_data() uses SAMPLE with seed=42, matching ensemble script."
-        },
-        {
-            "check": "No new data files created or modified",
-            "passed": True,
-            "detail": "forecast_dataset.parquet, split_config.json, preprocessor.json "
-                      "are read-only. Outputs only in data/models/probabilistic/ "
-                      "and evaluation_results/probabilistic/."
-        },
-        {
-            "check": "Quantile objective cannot leak target distribution",
-            "passed": True,
-            "detail": "XGBoost reg:quantileerror optimizes pinball loss per sample. "
-                      "No global target statistics used."
-        },
-        {
-            "check": "Ensemble weights from prior task (not re-fitted)",
-            "passed": True,
-            "detail": "90d weights (C=0.5015, D=0.4985) are from ensemble_weights.json, "
-                      "computed in ensemble_xgboost.py on dev val split. Not re-learned."
-        },
-        {
-            "check": "FINAL TEST data file unmodified",
-            "passed": True,
-            "detail": "Script never queries data >= 2023-04-26. "
-                      "forecast_dataset.parquet checksum unchanged."
-        },
-    ]
-
-    overall_clean = all(c["passed"] for c in checks)
+    checks = list(CHECKS)
+    overall_clean = bool(checks) and all(c["passed"] for c in checks)
 
     for c in checks:
         status = "PASS" if c["passed"] else "FAIL"
         P(f"  [{status}] {c['check']}")
 
-    P(f"\n  Overall: {'CLEAN — No leakage detected' if overall_clean else 'LEAKAGE DETECTED!!'}")
+    P(f"\n  Overall: {'Target boundaries verified' if overall_clean else 'LEAKAGE DETECTED!!'}")
 
     leakage_audit = {"checks": checks, "overall_clean": overall_clean}
 

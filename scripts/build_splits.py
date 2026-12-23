@@ -3,26 +3,15 @@ import json
 import time
 
 INPUT = 'data/processed/forecast_dataset.parquet'
-OUTPUT_CONFIG = 'data/processed/split_config.json'
+OUTPUT_CONFIG = 'data/processed/split_config_causal.json'
 
 def main():
     t0 = time.perf_counter()
     con = duckdb.connect(':memory:')
     
-    print("[1/3] Calculating global chronological splits (70/15/15)...")
-    
-    # Calculate splits based on row quantiles to ensure volume is roughly 70/15/15
-    # (Since data density increases over time, duration-based splits skew heavily towards the end)
-    dates = con.execute(f"""
-        SELECT 
-            min(Arrival_Date) as min_date,
-            approx_quantile(Arrival_Date, 0.70) as split_train_val,
-            approx_quantile(Arrival_Date, 0.85) as split_val_test,
-            max(Arrival_Date) as max_date
-        FROM '{INPUT}'
-    """).fetchone()
-    
-    min_date, train_val_date, val_test_date, max_date = dates
+    # Lock boundaries independently of validation/test row volume.
+    min_date, train_val_date = "2005-01-01", "2020-10-20"
+    val_test_date, max_date = "2023-04-26", "2026-04-21"  # exclusive
     
     print(f"  Train: {min_date} to {train_val_date}")
     print(f"  Valid: {train_val_date} to {val_test_date}")
@@ -34,6 +23,8 @@ def main():
     valid_pairs_query = f"""
         SELECT Commodity, Market
         FROM '{INPUT}'
+        WHERE Arrival_Date >= '{min_date}' AND is_interpolated=0
+          AND Arrival_Date + INTERVAL 90 DAY < DATE '{train_val_date}'
         GROUP BY Commodity, Market
         HAVING count(target_30d) >= 1000 
            AND count(target_60d) >= 1000 
@@ -89,7 +80,7 @@ def main():
         }
     }
     
-    with open(OUTPUT_CONFIG, 'w') as f:
+    with open(OUTPUT_CONFIG, 'x') as f:
         json.dump(config, f)
         
     print(f"\nSaved split configuration to {OUTPUT_CONFIG}")

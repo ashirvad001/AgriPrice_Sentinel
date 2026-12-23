@@ -22,6 +22,26 @@ const marketSeries = z.object({
   unit: z.literal("INR/quintal"), source: z.string(), last_observation_date: date,
   freshness: z.enum(["today", "recent", "stale"]),
 });
+const probability = z.number().min(0).max(1);
+const sparsePoint = z.object({
+  horizon: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+  date, predicted_price: z.number().positive(), lower_bound: z.number().positive(),
+  p50: z.number().positive(), upper_bound: z.number().positive(), change_pct: z.number(),
+  quantiles_reordered: z.boolean(), actual_price: z.number().positive().nullable(),
+  direction_probability: z.object({ decrease: probability, stable: probability, increase: probability }),
+}).refine(p => p.lower_bound <= p.p50 && p.p50 <= p.upper_bound &&
+  Math.abs(Object.values(p.direction_probability).reduce((a, b) => a + b, 0) - 1) < 0.00001);
+const sparseForecast = marketSeries.extend({
+  model_name: z.literal("XGBoost"), model_version: z.string().min(1), forecast_origin: date,
+  inference_mode: z.enum(["live", "replay"]), current_price: z.number().positive(),
+  generated_at: timestamp, interval: z.literal("P10-P90"), forecast_source: z.literal("model"),
+  horizon_days: z.number().int(), forecast: z.array(sparsePoint).min(1).max(3),
+}).refine(f => f.last_observation_date === f.forecast_origin &&
+  f.forecast.length * 30 === f.horizon_days && f.forecast.every((p, i) =>
+    p.horizon === (i + 1) * 30 && Date.parse(p.date) - Date.parse(f.forecast_origin) === p.horizon * DAY &&
+    Math.abs((p.predicted_price / f.current_price - 1) * 100 - p.change_pct) < 0.01 &&
+    (f.inference_mode === "replay" || (p.actual_price === null && f.freshness !== "stale"))));
+export type SparseForecast = z.infer<typeof sparseForecast>;
 export type MarketSeries = z.infer<typeof marketSeries>;
 const priceRecord = z.object({
   source: z.string().nullish(),
@@ -77,6 +97,8 @@ export function requestError(error: unknown, action: string): string {
   if (!axios.isAxiosError(error)) return `${action} failed. Please try again.`;
   if (!error.response) return "Backend unavailable. Check your connection and try again.";
   const { status, data } = error.response;
+  if (action === "Forecast" && typeof data?.detail?.code === "string" &&
+      typeof data.detail.message === "string") return data.detail.message;
   if (status === 503 && action === "Forecast") return "Forecast model unavailable for this market or horizon.";
   if (status === 401 || status === 403) {
     if (action === "Login") return "Incorrect phone number or password.";
@@ -125,18 +147,38 @@ export function marketLink(item: MarketSeries) {
   return "/dashboard/" + marketPath(item.crop, item.mandi) + "?series_id=" + item.series_id;
 }
 
-export function useForecast(crop: string, mandi: string, horizon: number, seriesId?: string) {
+export function usePreparedReplays(enabled: boolean) {
   return useQuery({
     ...queryOptions,
-    queryKey: ["forecast", "model", crop, mandi, horizon, seriesId],
+    enabled,
+    queryKey: ["prepared-replays"],
+    queryFn: async ({ signal }) => {
+      const { data } = await apiClient.get("/api/v1/forecast/replays", { signal });
+      return z.array(marketSeries.pick({ crop: true, mandi: true, series_id: true })
+        .extend({ forecast_origin: date })).max(100).parse(data);
+    },
+  });
+}
+
+export function useForecast(crop: string, mandi: string, horizon: number, seriesId?: string, origin?: string) {
+  const mode = origin === undefined ? "live" : "replay";
+  return useQuery({
+    ...queryOptions,
+    queryKey: ["forecast", "model", crop, mandi, horizon, seriesId, mode, origin],
+    staleTime: 0, gcTime: 0,
     queryFn: async ({ signal }) => {
       const { data } = await apiClient.get("/api/v1/forecast/" + marketPath(crop, mandi), {
-        params: { horizon, series_id: seriesId }, signal,
+        params: { horizon, series_id: seriesId, ...(mode === "replay" ? { mode, origin } : {}) }, signal,
       });
+      if (mode === "replay" || data?.model_name === "XGBoost") {
+        return sparseForecast.refine(f => f.crop === crop && f.mandi === mandi &&
+          f.horizon_days === horizon && (!seriesId || seriesId === f.series_id) &&
+          f.inference_mode === mode && (!origin || f.forecast_origin === origin)).parse(data);
+      }
       return forecastResponse.refine(f => f.crop === crop && f.mandi === mandi &&
         f.horizon_days === horizon && f.forecast.length === horizon).parse(data);
     },
-    enabled: !!crop && !!mandi,
+    enabled: !!crop && !!mandi && origin !== "",
   });
 }
 

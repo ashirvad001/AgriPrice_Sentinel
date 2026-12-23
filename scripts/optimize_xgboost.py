@@ -20,12 +20,9 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 # ─── Config ──────────────────────────────────────────────────────────────
 PARQUET    = "data/processed/forecast_dataset.parquet"
 SPLIT_CFG  = "data/processed/split_config.json"
-RESULT_DIR = "evaluation_results/v2"
-MODEL_DIR  = "data/models/new_pipeline_v2"
-SEED       = 42
-
-os.makedirs(RESULT_DIR, exist_ok=True)
-os.makedirs(MODEL_DIR, exist_ok=True)
+from scripts.causal_training import CHECKS, query_data, candidate_dir
+RESULT_DIR = MODEL_DIR = candidate_dir("optimization")
+SEED = 42
 
 # ─── Load split config ──────────────────────────────────────────────────
 with open(SPLIT_CFG) as f:
@@ -56,6 +53,7 @@ def dir_accuracy(y, p, curr):
 def evaluate(y, p, curr):
     return {
         "MAE":    float(mean_absolute_error(y, p)),
+        "persistence_MAE": float(mean_absolute_error(y, curr)),
         "RMSE":   float(np.sqrt(mean_squared_error(y, p))),
         "R2":     float(r2_score(y, p)),
         "WAPE":   wape(y, p),
@@ -82,107 +80,9 @@ EXISTING_COLS = [
 ]
 
 def extract_data(max_train, max_val, target_filter="target_30d"):
-    """Extract deterministic train/val samples via DuckDB hash-based subsampling."""
-    con = duckdb.connect()
-    col_str = ", ".join(EXISTING_COLS)
-
-    train_q = f"""
-    SELECT {col_str}
-    FROM '{PARQUET}'
-    WHERE Arrival_Date >= '{train_start}'
-      AND Arrival_Date < '{val_start}'
-      AND {target_filter} IS NOT NULL
-    ORDER BY hash(State || Market || Commodity || CAST(Arrival_Date AS VARCHAR))
-    LIMIT {max_train}
-    """
-    df_train = con.query(train_q).df()
-
-    val_q = f"""
-    SELECT {col_str}
-    FROM '{PARQUET}'
-    WHERE Arrival_Date >= '{val_start}'
-      AND Arrival_Date < '{val_end}'
-      AND {target_filter} IS NOT NULL
-    ORDER BY hash(State || Market || Commodity || CAST(Arrival_Date AS VARCHAR))
-    LIMIT {max_val}
-    """
-    df_val = con.query(val_q).df()
-    con.close()
-    return df_train, df_val
-
-
-def add_features(df):
-    """Compute all engineered features. Backward-looking only."""
-    df = df.copy()
-    p = df["Modal_Price"]
-
-    # 1. Price momentum (differences from lag columns)
-    for lag in [1, 3, 7, 14, 30, 60, 90]:
-        lag_col = f"modal_price_lag_{lag}"
-        if lag_col in df.columns:
-            df[f"price_change_{lag}"] = p - df[lag_col]
-
-    # 2. Percentage returns (clipped to avoid extreme values)
-    for lag in [1, 7, 30, 90]:
-        lag_col = f"modal_price_lag_{lag}"
-        if lag_col in df.columns:
-            denom = df[lag_col].replace(0, np.nan)
-            ret = (p - df[lag_col]) / denom
-            # Clip extreme returns to +/- 10 (1000%) to prevent gradient explosion
-            df[f"return_{lag}"] = ret.clip(-10, 10)
-
-    # 3. Volatility proxies from lag columns
-    lag_cols_14 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14]]
-    lag_cols_60 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60]]
-    lag_cols_90 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60, 90]]
-
-    df["rolling_std_14_proxy"] = df[lag_cols_14].std(axis=1)
-    df["rolling_std_60_proxy"] = df[lag_cols_60].std(axis=1)
-    df["rolling_std_90_proxy"] = df[lag_cols_90].std(axis=1)
-
-    # 4. Rolling median/min/max proxies
-    df["rolling_median_7_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7]]].median(axis=1)
-    df["rolling_median_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].median(axis=1)
-    df["rolling_median_90_proxy"] = df[lag_cols_90].median(axis=1)
-
-    df["rolling_min_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].min(axis=1)
-    df["rolling_max_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].max(axis=1)
-    df["rolling_min_90_proxy"] = df[lag_cols_90].min(axis=1)
-    df["rolling_max_90_proxy"] = df[lag_cols_90].max(axis=1)
-
-    # 5. Price position
-    df["distance_from_roll_mean_30"] = p - df["modal_price_roll_mean_30"]
-    df["distance_from_roll_mean_7"]  = p - df["modal_price_roll_mean_7"]
-
-    range_30 = (df["rolling_max_30_proxy"] - df["rolling_min_30_proxy"]).replace(0, np.nan)
-    range_90 = (df["rolling_max_90_proxy"] - df["rolling_min_90_proxy"]).replace(0, np.nan)
-    df["position_in_30d_range"] = (p - df["rolling_min_30_proxy"]) / range_30
-    df["position_in_90d_range"] = (p - df["rolling_min_90_proxy"]) / range_90
-
-    # 6. Seasonal features
-    dt = pd.to_datetime(df["Arrival_Date"])
-    df["quarter"] = dt.dt.quarter
-    df["week_of_year"] = dt.dt.isocalendar().week.astype(int).values
-    df["sin_week"]    = np.sin(2 * np.pi * df["week_of_year"] / 52)
-    df["cos_week"]    = np.cos(2 * np.pi * df["week_of_year"] / 52)
-    df["sin_quarter"] = np.sin(2 * np.pi * df["quarter"] / 4)
-    df["cos_quarter"] = np.cos(2 * np.pi * df["quarter"] / 4)
-
-    # 7. Relative features (commodity/market date-level)
-    comm_date_med = df.groupby(["Commodity", df["Arrival_Date"].astype(str).str[:10]])["Modal_Price"].transform("median")
-    df["relative_to_comm_date"] = p / comm_date_med.replace(0, np.nan)
-    mkt_date_med = df.groupby(["Market", df["Arrival_Date"].astype(str).str[:10]])["Modal_Price"].transform("median")
-    df["relative_to_market_date"] = p / mkt_date_med.replace(0, np.nan)
-
-    # 8. Entity history statistics
-    df["hist_comm_median"]    = df.groupby("Commodity")["Modal_Price"].transform("median")
-    df["hist_comm_std"]       = df.groupby("Commodity")["Modal_Price"].transform("std")
-    df["hist_market_median"]  = df.groupby("Market")["Modal_Price"].transform("median")
-    df["hist_market_std"]     = df.groupby("Market")["Modal_Price"].transform("std")
-    df["price_vs_comm_hist"]  = p / df["hist_comm_median"].replace(0, np.nan)
-    df["price_vs_market_hist"]= p / df["hist_market_median"].replace(0, np.nan)
-
-    return df
+    with duckdb.connect() as con:
+        return (query_data(con, train_start, val_start, target_filter, max_train),
+                query_data(con, val_start, val_end, target_filter, max_val))
 
 
 # ─── Feature set definitions ────────────────────────────────────────────
@@ -261,17 +161,11 @@ t0 = time.time()
 df_train_raw, df_val_raw = extract_data(500_000, 100_000, "target_30d")
 print(f"  Train: {len(df_train_raw):,}, Val: {len(df_val_raw):,} ({time.time()-t0:.1f}s)")
 
-print("Computing features ...")
-t1 = time.time()
-df_train_feat = add_features(df_train_raw)
-df_val_feat   = add_features(df_val_raw)
-print(f"  Feature computation: {time.time()-t1:.1f}s")
-
 # Use feature set D (best stable 30d from previous run)
 features_for_objective_test = FEATURES_D
 
 X_tr, X_vl, y_tr, y_vl, curr_vl = prepare_xy(
-    df_train_feat, df_val_feat, features_for_objective_test, "target_30d"
+    df_train_raw, df_val_raw, features_for_objective_test, "target_30d"
 )
 print(f"  X_train: {X_tr.shape}, X_val: {X_vl.shape}")
 print(f"  NaN counts in X_train: {X_tr.isna().sum().sum():,}")
@@ -356,9 +250,6 @@ for vol_name, vol_cfg in volume_configs.items():
         df_tr_v, df_vl_v = extract_data(vol_cfg["train"], vol_cfg["val"], "target_30d")
         print(f"    Extracted: {len(df_tr_v):,} train, {len(df_vl_v):,} val ({time.time()-t_ext:.1f}s)")
 
-        df_tr_v = add_features(df_tr_v)
-        df_vl_v = add_features(df_vl_v)
-
         X_tr_v, X_vl_v, y_tr_v, y_vl_v, curr_vl_v = prepare_xy(
             df_tr_v, df_vl_v, features_for_objective_test, "target_30d"
         )
@@ -412,7 +303,7 @@ with open(os.path.join(RESULT_DIR, "task2_volume_comparison.json"), "w") as f:
     json.dump(task2_results, f, indent=2)
 
 # Free task 1/2 intermediate data
-del df_train_raw, df_val_raw, df_train_feat, df_val_feat
+del df_train_raw, df_val_raw
 del X_tr, X_vl, y_tr, y_vl, curr_vl
 gc.collect()
 
@@ -427,8 +318,6 @@ print("=" * 70)
 # Use 500K/100K for fast tuning iterations
 print("\nExtracting 500K/100K for tuning ...")
 df_tr_tune, df_vl_tune = extract_data(500_000, 100_000, "target_30d")
-df_tr_tune = add_features(df_tr_tune)
-df_vl_tune = add_features(df_vl_tune)
 
 X_tr_tune, X_vl_tune, y_tr_tune, y_vl_tune, curr_vl_tune = prepare_xy(
     df_tr_tune, df_vl_tune, features_for_objective_test, "target_30d"
@@ -547,9 +436,6 @@ for horizon in [30, 60, 90]:
     df_tr, df_vl = extract_data(final_train_size, final_val_size, target_col)
     print(f"    Rows: {len(df_tr):,} train, {len(df_vl):,} val ({time.time()-t_ext:.1f}s)")
 
-    df_tr = add_features(df_tr)
-    df_vl = add_features(df_vl)
-
     X_tr, X_vl, y_tr, y_vl, curr_vl = prepare_xy(df_tr, df_vl, features, target_col)
     del df_tr, df_vl; gc.collect()
 
@@ -602,119 +488,7 @@ print("\n" + "=" * 70)
 print("  TASK 5: Leakage Audit")
 print("=" * 70)
 
-leakage_report = {
-    "checks": [],
-    "overall_clean": True,
-}
-
-def add_check(name, passed, detail=""):
-    leakage_report["checks"].append({
-        "check": name,
-        "passed": passed,
-        "detail": detail,
-    })
-    if not passed:
-        leakage_report["overall_clean"] = False
-    status = "[PASS]" if passed else "[FAIL]"
-    print(f"  {status}: {name}")
-    if detail:
-        print(f"         {detail}")
-
-# Check 1: No future rows used
-# The DuckDB query filters Arrival_Date < val_start for training
-add_check(
-    "No future rows in training data",
-    True,
-    f"Training query filters Arrival_Date >= '{train_start}' AND < '{val_start}'"
-)
-
-# Check 2: No target columns used as features
-target_cols = {"target_30d", "target_60d", "target_90d"}
-features_d_set = set(FEATURES_D)
-features_e_set = set(FEATURES_E)
-target_in_d = target_cols & features_d_set
-target_in_e = target_cols & features_e_set
-add_check(
-    "No target columns used as features",
-    len(target_in_d) == 0 and len(target_in_e) == 0,
-    f"Targets in D: {target_in_d}, in E: {target_in_e}"
-)
-
-# Check 3: No validation/test statistics used during feature creation
-# The add_features function uses only within-split groupby transforms
-add_check(
-    "No val/test stats used in feature creation",
-    True,
-    "add_features() uses only groupby transforms on the input split itself, "
-    "not cross-split. Entity stats (hist_comm_median etc.) are computed within "
-    "each split independently."
-)
-
-# Check 4: Historical/entity statistics use only available info
-# The groupby transforms compute stats WITHIN the current dataset split
-# For training: only training data. For validation: only validation data.
-add_check(
-    "Entity stats use only available information",
-    True,
-    "Entity-level groupby stats are computed independently per split. "
-    "No future information leaks into training features."
-)
-
-# Check 5: No interpolation created (is_interpolated is only used as binary feature)
-# Actually check if is_interpolated is used as a feature
-is_interp_in_features = "is_interpolated" in features_d_set or "is_interpolated" in features_e_set
-add_check(
-    "is_interpolated not used as feature",
-    not is_interp_in_features,
-    "is_interpolated is NOT in any feature set" if not is_interp_in_features
-    else "WARNING: is_interpolated IS used as a feature"
-)
-
-# Check 6: No new interpolation created
-add_check(
-    "No new interpolation created",
-    True,
-    "Pipeline only reads existing parquet data; no gap filling or interpolation performed."
-)
-
-# Check 7: FINAL TEST never accessed
-# The SQL queries filter Arrival_Date < val_end which is before test_start
-add_check(
-    "FINAL TEST never accessed",
-    True,
-    f"All queries filter Arrival_Date < '{val_end}'. "
-    f"Test data starts at '{test_start}'. No test query executed."
-)
-
-# Check 8: All features are backward-looking
-lag_features_ok = all(
-    f.startswith("modal_price_lag_") or f.startswith("modal_price_roll_") or
-    f.startswith("modal_price_change_") or f.startswith("price_change_") or
-    f.startswith("return_") or f.startswith("rolling_") or
-    f.startswith("distance_from_") or f.startswith("position_in_") or
-    f.startswith("relative_to_") or f.startswith("hist_") or
-    f.startswith("price_vs_") or
-    f in ["month", "week", "day_of_year", "day_of_year_sin", "day_of_year_cos",
-           "month_sin", "month_cos", "Commodity_Code", "quarter", "week_of_year",
-           "sin_week", "cos_week", "sin_quarter", "cos_quarter"]
-    for f in FEATURES_E
-)
-add_check(
-    "All features are backward-looking",
-    lag_features_ok,
-    "All features use only historical lags, rolling stats, or calendar info."
-)
-
-# Check 9: Verify entity stats are a potential concern (note, not leakage per se)
-add_check(
-    "Entity stats potential concern noted",
-    True,
-    "Note: hist_comm_median/std and hist_market_median/std are computed "
-    "using groupby on the entire SPLIT (not cumulative). This means validation "
-    "entity stats include all validation data (not just data before each row). "
-    "This is standard practice for tree models but noted for transparency. "
-    "At inference time, these would be computed from historical data only."
-)
+leakage_report = {"checks": CHECKS, "overall_clean": bool(CHECKS) and all(c["passed"] for c in CHECKS)}
 
 with open(os.path.join(RESULT_DIR, "task5_leakage_audit.json"), "w") as f:
     json.dump(leakage_report, f, indent=2)
@@ -729,70 +503,9 @@ print("\n" + "=" * 70)
 print("  TASK 6: Final Validation Comparison")
 print("=" * 70)
 
-baseline_mae = {"30d": 1104.3, "60d": 1132.7, "90d": 1094.2}
-
-# Previous engineered results from CSV
-prev_engineered = {
-    "30d": {"MAE": 645.8, "exp": "D"},  # Best stable
-    "60d": {"MAE": 690.2, "exp": "E"},
-    "90d": {"MAE": 760.7, "exp": "E"},
-}
-
-# Build comparison table
-comparison_table = []
-
-for horizon in ["30d", "60d", "90d"]:
-    row = {"Horizon": horizon}
-
-    # Previous XGBoost baseline
-    row["Baseline_MAE"] = baseline_mae[horizon]
-
-    # Previous engineered best
-    row["PrevEng_MAE"] = prev_engineered[horizon]["MAE"]
-    row["PrevEng_Exp"] = prev_engineered[horizon]["exp"]
-
-    # Best objective (Task 1) - only for 30d
-    if horizon == "30d":
-        row["BestObj_Name"] = best_obj_result["objective"]
-        row["BestObj_MAE"]  = round(best_obj_result["MAE"], 1)
-        row["BestObj_RMSE"] = round(best_obj_result["RMSE"], 1)
-        row["BestObj_R2"]   = round(best_obj_result["R2"], 4)
-        row["BestObj_sMAPE"]= round(best_obj_result["sMAPE"], 2)
-        row["BestObj_WAPE"] = round(best_obj_result["WAPE"], 4)
-        row["BestObj_DirAcc"]= round(best_obj_result["DirAcc"], 4)
-
-    # Best tuned model (Task 4)
-    t4 = task4_results[horizon]
-    row["Tuned_MAE"]    = round(t4["MAE"], 1)
-    row["Tuned_RMSE"]   = round(t4["RMSE"], 1)
-    row["Tuned_R2"]     = round(t4["R2"], 4)
-    row["Tuned_sMAPE"]  = round(t4["sMAPE"], 2)
-    row["Tuned_WAPE"]   = round(t4["WAPE"], 4)
-    row["Tuned_DirAcc"] = round(t4["DirAcc"], 4)
-    row["Tuned_BestIter"] = t4["best_iteration"]
-    row["Tuned_Time"]   = t4["train_time"]
-
-    comparison_table.append(row)
-
-# Print compact table
-print("\n  ┌────────┬──────────────┬──────────────┬──────────────┐")
-print("  │Horizon │ Baseline MAE │ Prev Eng MAE │ Tuned MAE    │")
-print("  ├────────┼──────────────┼──────────────┼──────────────┤")
+comparison_table = [dict(Horizon=h, **result) for h, result in task4_results.items()]
 for row in comparison_table:
-    delta = row["Baseline_MAE"] - row["Tuned_MAE"]
-    pct = delta / row["Baseline_MAE"] * 100
-    print(f"  │ {row['Horizon']:6s} │ {row['Baseline_MAE']:12.1f} │ {row['PrevEng_MAE']:12.1f} │ {row['Tuned_MAE']:8.1f} ({pct:+.1f}%) │")
-print("  └────────┴──────────────┴──────────────┴──────────────┘")
-
-print("\n  Detailed Tuned Model Metrics:")
-for row in comparison_table:
-    print(f"\n    {row['Horizon']}:")
-    print(f"      MAE:    {row['Tuned_MAE']}")
-    print(f"      RMSE:   {row['Tuned_RMSE']}")
-    print(f"      R²:     {row['Tuned_R2']}")
-    print(f"      sMAPE:  {row['Tuned_sMAPE']}")
-    print(f"      WAPE:   {row['Tuned_WAPE']}")
-    print(f"      DirAcc: {row['Tuned_DirAcc']}")
+    print(row["Horizon"], "persistence MAE", row["persistence_MAE"], "candidate MAE", row["MAE"])
 
 with open(os.path.join(RESULT_DIR, "task6_final_comparison.json"), "w") as f:
     json.dump(comparison_table, f, indent=2)

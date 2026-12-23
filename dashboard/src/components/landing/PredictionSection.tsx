@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useForecast, useMarketTime, usePriceHistory } from "@/lib/api";
 import { MarketStatus } from "../MarketStatus";
+import DiscreteForecast from "../DiscreteForecast";
 import ForecastChart from "../ForecastChart";
 import { CROPS } from "@/lib/crops";
 
@@ -14,7 +15,9 @@ export default function PredictionSection() {
   const [horizon, setHorizon] = useState(30);
   const forecast = useForecast(crop, location, horizon, selected?.series_id);
   const history = usePriceHistory(crop, location, 90, selected?.series_id, selected?.last_observation_date);
-  const model = forecast.isError ? undefined : forecast.data;
+  const result = forecast.isError ? undefined : forecast.data;
+  const model = result && !("model_name" in result) ? result : undefined;
+  const sparse = result && "model_name" in result ? result : undefined;
   const prices = history.isError ? undefined : history.data;
   const latest = prices?.prices.findLast(p => p.modal_price != null);
   const { forecastIsStale, historyIsStale } = useMarketTime();
@@ -61,7 +64,7 @@ export default function PredictionSection() {
               empty={selected && !latest ? "No historical data for this market." : undefined}
               stale={latest && historyIsStale(latest.date)
                 ? "Stale history. Last reported " + latest.date : undefined} />
-            {(latest || model || history.isLoading || forecast.isLoading) &&
+            {sparse ? <DiscreteForecast result={sparse} history={prices} /> : (latest || model || history.isLoading || forecast.isLoading) &&
               <ForecastChart crop={CROPS.find(c => c.name === crop) ?? { name: crop, emoji: "🌿" }} forecast={model}
                 history={prices} isLoading={!model && !latest} />}
           </div>

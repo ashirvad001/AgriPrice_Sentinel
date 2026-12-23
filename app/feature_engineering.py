@@ -22,7 +22,7 @@ _KHARIF_MONTHS = {6, 7, 8, 9}
 _DROUGHT_THRESHOLD_MM = 1.0  # 10-day cumulative rainfall below this → drought
 
 
-def engineer_features(df: pd.DataFrame, crop_name: str = None, msp_announcement_dates: dict = None) -> pd.DataFrame:
+def engineer_features(df: pd.DataFrame, crop_name: str = None, msp_announcement_dates: dict = None, *, keep_date=False) -> pd.DataFrame:
     """Transform the merged daily crop DataFrame into a 53-feature matrix.
 
     Parameters
@@ -73,7 +73,7 @@ def engineer_features(df: pd.DataFrame, crop_name: str = None, msp_announcement_
 
     # ── 6. MSP features (4) ─────────────────────────────────────────────────
     df["msp_distance"] = df["modal_price"] - df["msp"]
-    df["msp_pct"] = (df["modal_price"] - df["msp"]) / df["msp"] * 100
+    df["msp_pct"] = df["msp_distance"] / df["msp"].where(df["msp"].gt(0)) * 100
 
     df["days_since_msp_announcement"] = 0
     df["msp_hike_pct"] = 0.0
@@ -143,7 +143,8 @@ def engineer_features(df: pd.DataFrame, crop_name: str = None, msp_announcement_
     # ── finalise ─────────────────────────────────────────────────────────────
     # Drop the date column (not a feature) and remove NaN rows
 
-    df = df.drop(columns=["date"])
+    if not keep_date:
+        df = df.drop(columns=["date"])
     df = df.dropna().reset_index(drop=True)
 
     return df

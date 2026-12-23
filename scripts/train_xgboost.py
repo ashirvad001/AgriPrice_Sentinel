@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from app.ml.dataset import create_dataloader
 
 PARQUET   = "data/processed/forecast_dataset.parquet"
-PREP_PATH = "data/processed/preprocessor.json"
-CONF_PATH = "data/processed/split_config.json"
-MODEL_DIR = "data/models"
+PREP_PATH = "data/processed/preprocessor_causal.json"
+CONF_PATH = "data/processed/split_config_causal.json"
+MODEL_DIR = "data/models/candidates/sequence"
 
 MAX_TRAIN_SAMPLES = 100_000
 MAX_VAL_SAMPLES   = 20_000
@@ -58,7 +58,7 @@ def extract_tabular_data(dataloader, max_samples: int):
 
 
 def main():
-    os.makedirs(MODEL_DIR, exist_ok=True)
+    os.makedirs(MODEL_DIR, exist_ok=False)
     t0 = time.perf_counter()
     
     print("[1/3] Loading data subsets for XGBoost...")

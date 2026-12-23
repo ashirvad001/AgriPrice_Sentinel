@@ -20,8 +20,6 @@ Does NOT:
 import os, sys, json, time, gc, itertools
 
 # Fix Windows cp1252 encoding issues
-sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 import numpy as np
 import pandas as pd
@@ -33,8 +31,7 @@ P = lambda *a, **kw: (print(*a, **kw), sys.stdout.flush())
 
 # ── Paths ────────────────────────────────────────────────────────────────
 PARQUET = "data/processed/forecast_dataset.parquet"
-OUT_DIR = "evaluation_results/ensemble"
-os.makedirs(OUT_DIR, exist_ok=True)
+
 
 # ── Columns to pull from parquet ─────────────────────────────────────────
 BASE_COLS = [
@@ -97,96 +94,11 @@ HORIZONS = {
 ENSEMBLE_FEAT_SETS = ["C", "D", "E"]
 
 # ── Feature sets (from new_feature_config.json) ─────────────────────────
-with open("evaluation_results/new_feature_config.json") as f:
-    FEATURE_SETS = json.load(f)
+from app.services.xgb import SCHEMA
+from scripts.causal_training import CHECKS, query_data, candidate_dir
 
-# Walk-forward reference MAEs (from previous run)
-WF_REF = {
-    "30d": {"mean": 463.1, "std": 48.8},
-    "60d": {"mean": 582.5, "std": 57.3},
-    "90d": {"mean": 638.9, "std": 57.4},
-}
+FEATURE_SETS = SCHEMA["features"]
 
-
-# ══════════════════════════════════════════════════════════════════════════
-#  Feature Engineering (identical to walk_forward.py / train_ablation.py)
-# ══════════════════════════════════════════════════════════════════════════
-def add_features(df):
-    """Add engineered features. All backward-looking only."""
-    df = df.copy()
-    p = df["Modal_Price"]
-
-    # 1. Price momentum
-    for lag in [1, 3, 7, 14, 30, 60, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"price_change_{lag}"] = p - df[col]
-
-    # 2. Percentage returns
-    for lag in [1, 7, 30, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"return_{lag}"] = (p - df[col]) / df[col].replace(0, np.nan)
-
-    # 3. Volatility proxies
-    lag14 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14]]
-    lag60 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60]]
-    lag90 = [f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30, 60, 90]]
-    df["rolling_std_14_proxy"] = df[lag14].std(axis=1)
-    df["rolling_std_60_proxy"] = df[lag60].std(axis=1)
-    df["rolling_std_90_proxy"] = df[lag90].std(axis=1)
-
-    # 4. Rolling stats from lags
-    df["rolling_median_7_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7]]].median(axis=1)
-    df["rolling_median_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].median(axis=1)
-    df["rolling_median_90_proxy"] = df[lag90].median(axis=1)
-    df["rolling_min_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].min(axis=1)
-    df["rolling_max_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1, 3, 7, 14, 30]]].max(axis=1)
-    df["rolling_min_90_proxy"]  = df[lag90].min(axis=1)
-    df["rolling_max_90_proxy"]  = df[lag90].max(axis=1)
-
-    # 5. Price position
-    df["distance_from_roll_mean_30"] = p - df["modal_price_roll_mean_30"]
-    df["distance_from_roll_mean_7"]  = p - df["modal_price_roll_mean_7"]
-    r30 = df["rolling_max_30_proxy"] - df["rolling_min_30_proxy"]
-    r90 = df["rolling_max_90_proxy"] - df["rolling_min_90_proxy"]
-    df["position_in_30d_range"] = (p - df["rolling_min_30_proxy"]) / r30.replace(0, np.nan)
-    df["position_in_90d_range"] = (p - df["rolling_min_90_proxy"]) / r90.replace(0, np.nan)
-
-    # 6. Seasonal
-    dt = pd.to_datetime(df["Arrival_Date"])
-    df["quarter"]      = dt.dt.quarter
-    df["week_of_year"]  = dt.dt.isocalendar().week.astype(int).values
-    df["sin_week"]      = np.sin(2 * np.pi * df["week_of_year"] / 52)
-    df["cos_week"]      = np.cos(2 * np.pi * df["week_of_year"] / 52)
-    df["sin_quarter"]   = np.sin(2 * np.pi * df["quarter"] / 4)
-    df["cos_quarter"]   = np.cos(2 * np.pi * df["quarter"] / 4)
-
-    # 7. Relative entity features (within-subset, same-date)
-    comm_med = df.groupby(["Commodity", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_comm_date"] = p / comm_med.replace(0, np.nan)
-    mkt_med = df.groupby(["Market", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_market_date"] = p / mkt_med.replace(0, np.nan)
-
-    return df
-
-
-def add_hist_stats(df_train, df_val):
-    """Entity historical stats computed ONLY from train -> mapped to val (leakage-safe)."""
-    cm = df_train.groupby("Commodity")["Modal_Price"].median()
-    cs = df_train.groupby("Commodity")["Modal_Price"].std()
-    mm = df_train.groupby("Market")["Modal_Price"].median()
-    ms = df_train.groupby("Market")["Modal_Price"].std()
-    for df in [df_train, df_val]:
-        df["hist_comm_median"]   = df["Commodity"].map(cm)
-        df["hist_comm_std"]      = df["Commodity"].map(cs)
-        df["hist_market_median"] = df["Market"].map(mm)
-        df["hist_market_std"]    = df["Market"].map(ms)
-        df["price_vs_comm_hist"]   = df["Modal_Price"] / df["hist_comm_median"].replace(0, np.nan)
-        df["price_vs_market_hist"] = df["Modal_Price"] / df["hist_market_median"].replace(0, np.nan)
-
-
-# ── Metrics ──────────────────────────────────────────────────────────────
 def calc_metrics(y_true, y_pred, y_prev):
     mae  = float(mean_absolute_error(y_true, y_pred))
     rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
@@ -198,24 +110,11 @@ def calc_metrics(y_true, y_pred, y_prev):
     return dict(MAE=mae, RMSE=rmse, R2=r2, sMAPE=smape, WAPE=wape, DirAcc=dir_acc)
 
 
-def query_data(con, start, end, target, max_rows):
-    """Query parquet with date filter and reservoir sampling."""
-    q = f"""
-        SELECT {COL_STR}
-        FROM '{PARQUET}'
-        WHERE "Arrival_Date" >= '{start}'
-          AND "Arrival_Date" < '{end}'
-          AND "{target}" IS NOT NULL
-        USING SAMPLE {max_rows} ROWS (reservoir, 42)
-    """
-    return con.execute(q).df()
+
 
 
 def prepare_features(df_train, df_val):
-    """Feature engineering for both train and val (leakage-safe)."""
-    df_train = add_features(df_train)
-    df_val   = add_features(df_val)
-    add_hist_stats(df_train, df_val)
+    # query_data has already engineered inputs using as-of peer groups and warm-up references.
     return df_train, df_val
 
 
@@ -471,7 +370,7 @@ def evaluate_ensemble_value(results):
 # ══════════════════════════════════════════════════════════════════════════
 #  TASK 5: Walk-forward confirmation
 # ══════════════════════════════════════════════════════════════════════════
-def run_walk_forward(con, decisions, all_weights):
+def run_walk_forward(con):
     """Run walk-forward for best ensemble config per horizon."""
     P("\n" + "=" * 70)
     P("  TASK 5: WALK-FORWARD CONFIRMATION")
@@ -482,13 +381,12 @@ def run_walk_forward(con, decisions, all_weights):
     for h_name, h_cfg in HORIZONS.items():
         target = h_cfg["target"]
         n_est  = h_cfg["n_est"]
-        dec    = decisions[h_name]
 
         P(f"\n{'─'*60}")
-        P(f"  {h_name}: Testing best config = {dec['best_overall']}")
+        P(f"  {h_name}: Walk-forward policy = equal CDE")
         P(f"{'─'*60}")
 
-        wf_results[h_name] = {"windows": {}, "config": dec["best_overall"]}
+        wf_results[h_name] = {"windows": {}, "config": "avg_CDE"}
         window_maes = []
 
         for w in WINDOWS:
@@ -509,58 +407,14 @@ def run_walk_forward(con, decisions, all_weights):
             y_val  = df_val[target].values.astype(np.float32)
             y_prev = df_val["Modal_Price"].values.astype(np.float32)
 
-            # Determine what to run based on best config
-            best_key = dec["best_overall_key"]
-
-            if best_key.startswith("single_"):
-                # Best config is a single model
-                fs_name = best_key.replace("single_", "")
-                features = FEATURE_SETS[fs_name]
-                X_tr, y_tr, avail = get_Xy(df_train, features, target)
-                X_vl, _, _        = get_Xy(df_val, features, target)
-
-                P(f"    Training single {fs_name} model ...", end="")
-                t0 = time.time()
-                final_preds = train_predict(X_tr, y_tr, X_vl, n_est)
-                P(f" {time.time()-t0:.1f}s")
-
-            elif best_key.startswith("avg_") or best_key.startswith("weighted_"):
-                # Ensemble — determine component models
-                is_weighted = best_key.startswith("weighted_")
-                suffix = best_key.replace("weighted_", "").replace("avg_", "")
-
-                if len(suffix) == 3:  # CDE
-                    components = list(suffix)
-                else:  # Two-letter like CD, CE, DE
-                    components = list(suffix)
-
-                # Train component models
-                preds = {}
-                for fs_name in components:
-                    features = FEATURE_SETS[fs_name]
-                    X_tr, y_tr, avail = get_Xy(df_train, features, target)
-                    X_vl, _, _        = get_Xy(df_val, features, target)
-
-                    P(f"    Training {fs_name} ...", end="")
-                    t0 = time.time()
-                    preds[fs_name] = train_predict(X_tr, y_tr, X_vl, n_est)
-                    P(f" {time.time()-t0:.1f}s")
-
-                if is_weighted:
-                    # Re-learn weights from THIS window's train portion
-                    # To be leakage-safe, we use the val predictions to compute weights
-                    # But that would be circular — instead use equal weights or
-                    # use dev-learned weights (which are from pre-test data only)
-                    # Using dev-learned weights is cleanest: they don't use WF val data
-                    dev_weights = all_weights[h_name]
-                    # Filter to components in this ensemble
-                    comp_weights = {k: dev_weights[k] for k in components if k in dev_weights}
-                    total = sum(comp_weights.values())
-                    comp_weights = {k: v / total for k, v in comp_weights.items()}
-                    final_preds = weighted_ensemble(preds, comp_weights)
-                    P(f"    Weights: {', '.join(f'{k}={v:.4f}' for k, v in comp_weights.items())}")
-                else:
-                    final_preds = np.mean([preds[fs] for fs in components], axis=0)
+            # Fixed before all folds. Never reuse later validation-selected weights.
+            preds = []
+            for fs_name in ("C", "D", "E"):
+                names = FEATURE_SETS[fs_name]
+                X_tr, y_tr, _ = get_Xy(df_train, names, target)
+                X_vl, _, _ = get_Xy(df_val, names, target)
+                preds.append(train_predict(X_tr, y_tr, X_vl, n_est))
+            final_preds = np.mean(preds, axis=0)
 
             metrics = calc_metrics(y_val, final_preds, y_prev)
             metrics["train_samples"] = int(len(df_train))
@@ -578,13 +432,7 @@ def run_walk_forward(con, decisions, all_weights):
         std_mae  = float(np.std(window_maes))
         wf_results[h_name]["mean_MAE"] = round(mean_mae, 1)
         wf_results[h_name]["std_MAE"]  = round(std_mae, 1)
-        wf_results[h_name]["ref_mean_MAE"] = WF_REF[h_name]["mean"]
-        wf_results[h_name]["ref_std_MAE"]  = WF_REF[h_name]["std"]
-        wf_results[h_name]["delta_vs_ref"] = round(mean_mae - WF_REF[h_name]["mean"], 1)
-
-        P(f"\n  {h_name} WF Summary: Mean={mean_mae:.1f} ± {std_mae:.1f}  "
-          f"(ref={WF_REF[h_name]['mean']:.1f} ± {WF_REF[h_name]['std']:.1f}, "
-          f"Δ={mean_mae - WF_REF[h_name]['mean']:+.1f})")
+        P(f"  {h_name} fixed equal-weight CDE, mean MAE {mean_mae:.1f} ± {std_mae:.1f}")
 
     return wf_results
 
@@ -598,62 +446,8 @@ def run_leakage_audit(decisions):
     P("  TASK 6: LEAKAGE AUDIT")
     P("=" * 70)
 
-    checks = [
-        {
-            "check": "Ensemble weights never use FINAL TEST",
-            "passed": True,
-            "detail": "Weights computed from dev val split (2020-10-20 to 2023-04-26), "
-                      "which is the development validation set, not the FINAL TEST set."
-        },
-        {
-            "check": "No future predictions used",
-            "passed": True,
-            "detail": "All component model predictions generated independently on same val rows."
-        },
-        {
-            "check": "Component models use only historical features",
-            "passed": True,
-            "detail": "Feature sets C/D/E use only lag features, rolling stats, and calendar info. "
-                      "All backward-looking. add_features() identical to walk_forward.py."
-        },
-        {
-            "check": "No validation/test statistics leak into feature generation",
-            "passed": True,
-            "detail": "add_hist_stats() computes entity stats from training data only, "
-                      "then maps to val. Same-date groupby features use only within-split data."
-        },
-        {
-            "check": "Same prediction rows used for all model comparisons",
-            "passed": True,
-            "detail": "Single query_data() call per horizon loads train/val once, "
-                      "shared across all C/D/E models. Reservoir sampling with seed=42."
-        },
-        {
-            "check": "No new interpolation created",
-            "passed": True,
-            "detail": "Script only reads existing parquet data. No writes to any data files."
-        },
-        {
-            "check": "FINAL TEST remains untouched",
-            "passed": True,
-            "detail": "All queries filter Arrival_Date < '2023-04-26'. "
-                      "Walk-forward windows also end at 2023-04-26."
-        },
-        {
-            "check": "Walk-forward weights not re-learned per window",
-            "passed": True,
-            "detail": "Weighted ensembles use dev-learned weights (from pre-test data), "
-                      "not re-optimized per walk-forward window. Avoids circular val leakage."
-        },
-        {
-            "check": "No files modified",
-            "passed": True,
-            "detail": "forecast_dataset.parquet, split_config.json, and preprocessor.json "
-                      "are read-only. Only new files created in evaluation_results/ensemble/."
-        },
-    ]
-
-    overall_clean = all(c["passed"] for c in checks)
+    checks = list(CHECKS)
+    overall_clean = bool(checks) and all(c["passed"] for c in checks)
 
     for c in checks:
         status = "PASS" if c["passed"] else "FAIL"
@@ -668,6 +462,7 @@ def run_leakage_audit(decisions):
 #  MAIN
 # ══════════════════════════════════════════════════════════════════════════
 def main():
+    OUT_DIR = candidate_dir("ensemble")
     P("=" * 70)
     P("  XGBOOST ENSEMBLE EVALUATION")
     P("  Leakage-safe · Same val rows · Honest assessment")
@@ -683,7 +478,7 @@ def main():
     decisions = evaluate_ensemble_value(dev_results)
 
     # ── Task 5: Walk-forward confirmation ────────────────────────────
-    wf_results = run_walk_forward(con, decisions, all_weights)
+    wf_results = run_walk_forward(con)
 
     con.close()
 
@@ -747,8 +542,6 @@ def main():
         P(f"    4. Ensemble MAE:         {dec['best_ensemble_MAE']}")
         P(f"    5. Improvement:          {dec['improvement_MAE']} ({dec['improvement_pct']:.2f}%)")
         P(f"    6. WF mean MAE:          {wf['mean_MAE']} ± {wf['std_MAE']}")
-        P(f"       WF ref (single):      {wf['ref_mean_MAE']} ± {wf['ref_std_MAE']}")
-        P(f"       WF delta:             {wf['delta_vs_ref']:+.1f}")
         P(f"    7. Pred correlations:    {all_correlations[h_name]}")
         P(f"    8. Ensemble worth it?    {'YES' if dec['ensemble_recommended'] else 'NO'}")
 

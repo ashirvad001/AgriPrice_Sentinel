@@ -37,37 +37,27 @@ def train_xgboost_baseline(crop: str, mandi: str):
             print(f"Insufficient data for {crop}/{mandi}.")
             return
             
-        features_df = engineer_features(df)
+        features_df = engineer_features(df, keep_date=True)
         if len(features_df) < 100:
             print("Insufficient data after feature engineering.")
             return
 
-        values = features_df.values.astype(np.float32)
-        
-        # Target is modal_price (column 0)
-        target_col = 0
-        targets = values[:, target_col]
-        
-        # For XGBoost, we want to predict the next 30 days.
-        # XGBoost doesn't natively do multi-output time-series easily like an LSTM,
-        # so we will train it to predict just t+1, or we can use MultiOutputRegressor.
-        # Let's use it for t+30 direct forecasting for simplicity.
-        HORIZON = 30
-        
-        X, y = [], []
-        # We don't need sequences for XGBoost, just the current row's features
-        # to predict the price `HORIZON` days from now.
-        for i in range(len(values) - HORIZON):
-            X.append(values[i])
-            y.append(targets[i + HORIZON])
-            
-        X = np.array(X)
-        y = np.array(y)
-        
-        split = int(len(X) * 0.8)
-        X_train, X_test = X[:split], X[split:]
-        y_train, y_test = y[:split], y[split:]
-        
+        dates = features_df.pop("date")
+        labels = df.assign(date=pd.to_datetime(df["date"])).set_index("date").modal_price
+        if not labels.index.is_unique:
+            raise ValueError("Ambiguous series dates")
+        target_date = dates + pd.Timedelta(days=30)
+        observed = target_date.map(labels)
+        boundary = dates.iloc[int(len(dates) * .8)]
+        training = observed.notna() & (target_date < boundary)
+        validation = observed.notna() & (dates >= boundary)
+        X_train = features_df[training].to_numpy(dtype=np.float32)
+        X_test = features_df[validation].to_numpy(dtype=np.float32)
+        y_train = observed[training].to_numpy(dtype=np.float32)
+        y_test = observed[validation].to_numpy(dtype=np.float32)
+        if min(len(X_train), len(X_test)) == 0:
+            raise ValueError("No exact 30-day price in one partition")
+
         print(f"Training set: {X_train.shape}, Test set: {X_test.shape}")
         
         model = xgb.XGBRegressor(
@@ -92,7 +82,7 @@ def train_xgboost_baseline(crop: str, mandi: str):
         rmse = np.sqrt(mean_squared_error(y_test, preds))
         mape = np.mean(np.abs((y_test - preds) / y_test)) * 100
         
-        print(f"\n--- XGBoost Results ({HORIZON} day horizon) ---")
+        print(f"\n--- XGBoost Results (30 day horizon) ---")
         print(f"MAE:  {mae:.2f}")
         print(f"RMSE: {rmse:.2f}")
         print(f"MAPE: {mape:.2f}%")

@@ -1,0 +1,17 @@
+**/.env
+**/.env.*
+**/.git
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/node_modules
+**/__pycache__
+venv
+.venv
+dashboard/.next
+data
+tmp
+evaluation_results
+mlruns
+**/saved_models
+**/*.log

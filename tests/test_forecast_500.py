@@ -53,7 +53,7 @@ def _build_forecast_test_app() -> FastAPI:
 
 
 def _make_records(base_price: float) -> list[dict]:
-    start = date(2026, 1, 1)
+    start = date.today() - timedelta(days=120)
     records = []
     for offset in range(120):
         price = base_price + offset * 2

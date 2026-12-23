@@ -1,0 +1,333 @@
+{
+  "version": "aps-frozen-20261020-ref1",
+  "live_approved": false,
+  "dtype": "float32",
+  "units": "INR/quintal",
+  "reference_cutoff": "2020-10-20",
+  "weights": {
+    "30": {
+      "C": 0.3333333333333333,
+      "D": 0.3333333333333333,
+      "E": 0.3333333333333333
+    },
+    "60": {
+      "C": 0.3333333333333333,
+      "D": 0.3333333333333333,
+      "E": 0.3333333333333333
+    },
+    "90": {
+      "C": 0.501512,
+      "D": 0.498488
+    }
+  },
+  "features": {
+    "C": [
+      "modal_price_lag_1",
+      "modal_price_lag_3",
+      "modal_price_lag_7",
+      "modal_price_lag_14",
+      "modal_price_lag_30",
+      "modal_price_lag_60",
+      "modal_price_lag_90",
+      "modal_price_roll_mean_7",
+      "modal_price_roll_std_7",
+      "modal_price_roll_min_7",
+      "modal_price_roll_max_7",
+      "modal_price_roll_mean_30",
+      "modal_price_roll_std_30",
+      "modal_price_roll_min_30",
+      "modal_price_roll_max_30",
+      "modal_price_change_7",
+      "modal_price_change_30",
+      "month",
+      "week",
+      "day_of_year",
+      "day_of_year_sin",
+      "day_of_year_cos",
+      "month_sin",
+      "month_cos",
+      "Commodity_Code",
+      "rolling_std_14_proxy",
+      "rolling_std_60_proxy",
+      "rolling_std_90_proxy",
+      "rolling_median_7_proxy",
+      "rolling_median_30_proxy",
+      "rolling_median_90_proxy",
+      "rolling_min_30_proxy",
+      "rolling_max_30_proxy",
+      "rolling_min_90_proxy",
+      "rolling_max_90_proxy",
+      "distance_from_roll_mean_30",
+      "distance_from_roll_mean_7",
+      "position_in_30d_range",
+      "position_in_90d_range"
+    ],
+    "D": [
+      "modal_price_lag_1",
+      "modal_price_lag_3",
+      "modal_price_lag_7",
+      "modal_price_lag_14",
+      "modal_price_lag_30",
+      "modal_price_lag_60",
+      "modal_price_lag_90",
+      "modal_price_roll_mean_7",
+      "modal_price_roll_std_7",
+      "modal_price_roll_min_7",
+      "modal_price_roll_max_7",
+      "modal_price_roll_mean_30",
+      "modal_price_roll_std_30",
+      "modal_price_roll_min_30",
+      "modal_price_roll_max_30",
+      "modal_price_change_7",
+      "modal_price_change_30",
+      "month",
+      "week",
+      "day_of_year",
+      "day_of_year_sin",
+      "day_of_year_cos",
+      "month_sin",
+      "month_cos",
+      "Commodity_Code",
+      "relative_to_comm_date",
+      "relative_to_market_date",
+      "hist_comm_median",
+      "hist_comm_std",
+      "hist_market_median",
+      "hist_market_std",
+      "price_vs_comm_hist",
+      "price_vs_market_hist"
+    ],
+    "E": [
+      "modal_price_lag_1",
+      "modal_price_lag_3",
+      "modal_price_lag_7",
+      "modal_price_lag_14",
+      "modal_price_lag_30",
+      "modal_price_lag_60",
+      "modal_price_lag_90",
+      "modal_price_roll_mean_7",
+      "modal_price_roll_std_7",
+      "modal_price_roll_min_7",
+      "modal_price_roll_max_7",
+      "modal_price_roll_mean_30",
+      "modal_price_roll_std_30",
+      "modal_price_roll_min_30",
+      "modal_price_roll_max_30",
+      "modal_price_change_7",
+      "modal_price_change_30",
+      "month",
+      "week",
+      "day_of_year",
+      "day_of_year_sin",
+      "day_of_year_cos",
+      "month_sin",
+      "month_cos",
+      "Commodity_Code",
+      "price_change_1",
+      "price_change_3",
+      "price_change_7",
+      "price_change_14",
+      "price_change_30",
+      "price_change_60",
+      "price_change_90",
+      "return_1",
+      "return_7",
+      "return_30",
+      "return_90",
+      "rolling_std_14_proxy",
+      "rolling_std_60_proxy",
+      "rolling_std_90_proxy",
+      "rolling_median_7_proxy",
+      "rolling_median_30_proxy",
+      "rolling_median_90_proxy",
+      "rolling_min_30_proxy",
+      "rolling_max_30_proxy",
+      "rolling_min_90_proxy",
+      "rolling_max_90_proxy",
+      "distance_from_roll_mean_30",
+      "distance_from_roll_mean_7",
+      "position_in_30d_range",
+      "position_in_90d_range",
+      "relative_to_comm_date",
+      "relative_to_market_date",
+      "hist_comm_median",
+      "hist_comm_std",
+      "hist_market_median",
+      "hist_market_std",
+      "price_vs_comm_hist",
+      "price_vs_market_hist",
+      "quarter",
+      "week_of_year",
+      "sin_week",
+      "cos_week",
+      "sin_quarter",
+      "cos_quarter"
+    ]
+  },
+  "files": {
+    "data/models/direction/xgb_regression_30d_C.json": {
+      "size_bytes": 5632752,
+      "sha256": "254d54014b26da3bd4c4cee70ce0c6ecbde897ed8709ca7cb70443bdc2f11119"
+    },
+    "data/models/direction/xgb_direction_30d_C.json": {
+      "size_bytes": 7647580,
+      "sha256": "074d620cb9202f7632aeddf70d2a94990b48471ab7ae952c875e6764b8a40852"
+    },
+    "data/models/probabilistic/quantile_30d_P10_C.json": {
+      "size_bytes": 9592693,
+      "sha256": "b5b09bd06a7c2064a3cdc901ac33d0bd0b39c24a714ae3660693005798d4c086"
+    },
+    "data/models/probabilistic/quantile_30d_P50_C.json": {
+      "size_bytes": 11004544,
+      "sha256": "579dd8e98434e5db64839ae045b8b79609aa73262b635a60408f9a1bc34e034d"
+    },
+    "data/models/probabilistic/quantile_30d_P90_C.json": {
+      "size_bytes": 9385297,
+      "sha256": "a1a762080e7b548f6601ccb58edc35be64b13dfaa512d2e40e36e2115d8cf307"
+    },
+    "data/models/direction/xgb_regression_30d_D.json": {
+      "size_bytes": 4403809,
+      "sha256": "0a72ab96be097267d30036bfc0d76761818c1db18a54804bb025e56755e74836"
+    },
+    "data/models/direction/xgb_direction_30d_D.json": {
+      "size_bytes": 7669043,
+      "sha256": "9b681de370a1e2d8cc9d2bb234d617da69ec6718941dfd8e007e7762f4362d04"
+    },
+    "data/models/probabilistic/quantile_30d_P10_D.json": {
+      "size_bytes": 9545170,
+      "sha256": "37adc06fe704505d906652f593e278623141482525b3ae8ff7deeb3d394f1ce9"
+    },
+    "data/models/probabilistic/quantile_30d_P50_D.json": {
+      "size_bytes": 11407075,
+      "sha256": "9d6f97ab1ce7a7936404bf4a8b068019df17859a0d38ef474ce06a572a2de9eb"
+    },
+    "data/models/probabilistic/quantile_30d_P90_D.json": {
+      "size_bytes": 10113209,
+      "sha256": "e42dfc2a2c1dbd1f892031a114c8892707195c0e6795a33ea618e6ae535a0356"
+    },
+    "data/models/direction/xgb_regression_30d_E.json": {
+      "size_bytes": 4571276,
+      "sha256": "4a839204590bb948aac482b02b99b66766f86c9a50dfe58515009fe3364652d5"
+    },
+    "data/models/direction/xgb_direction_30d_E.json": {
+      "size_bytes": 7652882,
+      "sha256": "54618a24765cc99316a4f4c33250bdd8917a6589a0057c74dcff19661576be82"
+    },
+    "data/models/probabilistic/quantile_30d_P10_E.json": {
+      "size_bytes": 8823089,
+      "sha256": "82de4a28c8ecbaea0b65106aeb512eb6594c47b13a2ca90225651a3388eba291"
+    },
+    "data/models/probabilistic/quantile_30d_P50_E.json": {
+      "size_bytes": 11320850,
+      "sha256": "fb37542a4862fa65025885044f0ab2ef24db8d192fc450429e6ed8d01af6d862"
+    },
+    "data/models/probabilistic/quantile_30d_P90_E.json": {
+      "size_bytes": 9994837,
+      "sha256": "325364978788a9c48e9602751ed02c37d2aea47e30b7b2da49452ea33f30808f"
+    },
+    "data/models/direction/xgb_regression_60d_C.json": {
+      "size_bytes": 6503954,
+      "sha256": "d8bfcf2b214587f73488291e821530902985178306f868f40f772789f4fd2093"
+    },
+    "data/models/direction/xgb_direction_60d_C.json": {
+      "size_bytes": 6585173,
+      "sha256": "db3b2d0714467aed0624855fa68c736bd226092856a8a67efaf36df64dd47f8d"
+    },
+    "data/models/probabilistic/quantile_60d_P10_C.json": {
+      "size_bytes": 7781456,
+      "sha256": "3bbe7adee52e41f7d427a78902e7377858c71e7e0f93a2353f4e9b3d00ba56d0"
+    },
+    "data/models/probabilistic/quantile_60d_P50_C.json": {
+      "size_bytes": 9421074,
+      "sha256": "41ca73ee950fe016351e51da9f0dddf8c5124f5606725c70a33fecd40760aef9"
+    },
+    "data/models/probabilistic/quantile_60d_P90_C.json": {
+      "size_bytes": 8221022,
+      "sha256": "52c6035580416f63c1807655601fe211bb9d40e5d8f13cb7ad74c168c9433402"
+    },
+    "data/models/direction/xgb_regression_60d_D.json": {
+      "size_bytes": 6355877,
+      "sha256": "10bfb47585e61ae213dce5b96c3d45da907c23bd19d6e32667cc9a7a0ee973da"
+    },
+    "data/models/direction/xgb_direction_60d_D.json": {
+      "size_bytes": 6586861,
+      "sha256": "faafd8a4c98ee2800416b59e41b50d7dfd34ba8ee9a619cf926a049b7b94587d"
+    },
+    "data/models/probabilistic/quantile_60d_P10_D.json": {
+      "size_bytes": 7733237,
+      "sha256": "4372f32c38193ee483c1294bb79d905e028a1bfdcce5324797ff894c47df31bf"
+    },
+    "data/models/probabilistic/quantile_60d_P50_D.json": {
+      "size_bytes": 9354051,
+      "sha256": "22b9da8302779b7864022a6a8411dcbe7ac57fac1a695a0812b8d19a3b26c853"
+    },
+    "data/models/probabilistic/quantile_60d_P90_D.json": {
+      "size_bytes": 8745614,
+      "sha256": "62ca234d9adf9fb5f41682d352baf522812b2ea4cdbeedf13d169f4b97711a11"
+    },
+    "data/models/direction/xgb_regression_60d_E.json": {
+      "size_bytes": 6692289,
+      "sha256": "70c8424695d67c1f8bd940d53c47538d5ab6a76afc5093cfd1739fceb6b0928e"
+    },
+    "data/models/direction/xgb_direction_60d_E.json": {
+      "size_bytes": 6591375,
+      "sha256": "f352715ee3a88c65f2dfce09bb4496405ff1a2f52e43a7450cefb88632c45ff1"
+    },
+    "data/models/probabilistic/quantile_60d_P10_E.json": {
+      "size_bytes": 7383957,
+      "sha256": "e03db25c8fec60bb1a24c333ff23627662f6b043b313a510e995257dae122be3"
+    },
+    "data/models/probabilistic/quantile_60d_P50_E.json": {
+      "size_bytes": 9474199,
+      "sha256": "d594ef209ab598e91c16ed3f07cf63aaf29459bd7160b77e5efdfeb9eeba7a4d"
+    },
+    "data/models/probabilistic/quantile_60d_P90_E.json": {
+      "size_bytes": 8558393,
+      "sha256": "1c046f9bc412cc5ca37eec1874e241b0d5d516817e8aa581a46eb9a1783cbf85"
+    },
+    "data/models/direction/xgb_regression_90d_C.json": {
+      "size_bytes": 5905807,
+      "sha256": "c7382f533c98d52c21d90db77ade4c638df8b2873a2d1fb5438e6f183b4c7881"
+    },
+    "data/models/direction/xgb_direction_90d_C.json": {
+      "size_bytes": 6596685,
+      "sha256": "d491178cb067efcc190196971b67886cc29c3f9ef827ba3a197929a2ceafde2c"
+    },
+    "data/models/probabilistic/quantile_90d_P10_C.json": {
+      "size_bytes": 7969056,
+      "sha256": "3bd9d9424cd3d54b796d0a65c524fd97644e8eb83d6328543ede0a03901521eb"
+    },
+    "data/models/probabilistic/quantile_90d_P50_C.json": {
+      "size_bytes": 9714239,
+      "sha256": "1468d076f6ae91306d212c83380d516b4a07b80776e226af00bbc20bd36030f4"
+    },
+    "data/models/probabilistic/quantile_90d_P90_C.json": {
+      "size_bytes": 8376514,
+      "sha256": "5530f98459b14a6dfd53bf13b0e0990ae14ca067d773d52190f8ece17e5d4c30"
+    },
+    "data/models/direction/xgb_regression_90d_D.json": {
+      "size_bytes": 5024340,
+      "sha256": "c794acbc5ec9753462649dc4b4b60edb1f6b23844ba7e0cd34495f1975db84af"
+    },
+    "data/models/direction/xgb_direction_90d_D.json": {
+      "size_bytes": 6587908,
+      "sha256": "9470430a70969e7e591caf4654dce5cadc704bf57bc01c2f2b7d681c9a954a2e"
+    },
+    "data/models/probabilistic/quantile_90d_P10_D.json": {
+      "size_bytes": 7660019,
+      "sha256": "06a4801638396669bf22895cc147d9d394d357733d4032acc5f10080193d5f1d"
+    },
+    "data/models/probabilistic/quantile_90d_P50_D.json": {
+      "size_bytes": 9745551,
+      "sha256": "6026d175566d25be466a4a5f4f3f77a40d24dbc2bcd427f1c6e216cf798df856"
+    },
+    "data/models/probabilistic/quantile_90d_P90_D.json": {
+      "size_bytes": 8711831,
+      "sha256": "75d657c1996baf273c8a1f45ef431a73ae43aec3577df82ffdd459a3f05ffcbb"
+    },
+    "references.json": {
+      "size_bytes": 91800,
+      "sha256": "b11b74fbd759b3e78bffd054d117d3fc10d1aae45cc39786ec022ee83a46b6f9"
+    }
+  }
+}

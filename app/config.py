@@ -8,7 +8,7 @@ All environment variables are validated on import, ensuring fast-fail on misconf
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings
@@ -103,6 +103,10 @@ class Settings(BaseSettings):
 
     # Slack
     SLACK_WEBHOOK_URL: str = Field(default="", description="Slack webhook for notifications")
+
+    FORECAST_PROVIDER: Literal["keras", "xgboost"] = "keras"
+    KERAS_MODEL_VERSION: str = ""
+    XGBOOST_BUNDLE: str = "data/xgboost-bundle"
 
     # ML Model Constants
     SEQUENCE_LENGTH: int = Field(default=60, description="LSTM input sequence length")

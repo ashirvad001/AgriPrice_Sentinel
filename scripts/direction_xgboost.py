@@ -31,17 +31,12 @@ from sklearn.metrics import (
 )
 
 # Fix Windows console encoding
-sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 P = lambda *a, **kw: (print(*a, **kw), sys.stdout.flush())
 
 # ── Paths ──────────────────────────────────────────────────────────────────
 PARQUET = "data/processed/forecast_dataset.parquet"
-MODEL_DIR = "data/models/direction"
-EVAL_DIR  = "evaluation_results/direction"
-os.makedirs(MODEL_DIR, exist_ok=True)
-os.makedirs(EVAL_DIR, exist_ok=True)
+
 
 # ── Split Boundaries ───────────────────────────────────────────────────────
 DEV_TRAIN_START = "2005-01-01"
@@ -100,13 +95,16 @@ HORIZONS = {
 }
 
 # ── Load Feature Config ────────────────────────────────────────────────────
-with open("evaluation_results/new_feature_config.json") as f:
-    FEATURE_SETS = json.load(f)
+from app.services.xgb import SCHEMA
+from scripts.causal_training import CHECKS, query_data, candidate_dir
+
+FEATURE_SETS = SCHEMA["features"]
 
 
 # ══════════════════════════════════════════════════════════════════════════
 #  Feature Engineering Pipeline (identical to ensemble_xgboost.py)
 # ══════════════════════════════════════════════════════════════════════════
+# Original offline formulas retained for independent numerical parity tests only.
 def add_features(df):
     """Add backward-looking momentum, return, proxy volatility, and calendar features."""
     df = df.copy()
@@ -182,19 +180,7 @@ def add_hist_stats(df_train, df_val):
         df["price_vs_market_hist"] = df["Modal_Price"] / df["hist_market_median"].replace(0, np.nan)
 
 
-def query_data(con, start, end, target, max_rows):
-    """Query parquet: strictly non-interpolated, genuine prices, reservoir sampling."""
-    q = f"""
-        SELECT {COL_STR}
-        FROM '{PARQUET}'
-        WHERE "Arrival_Date" >= '{start}'
-          AND "Arrival_Date" < '{end}'
-          AND "{target}" IS NOT NULL
-          AND "Modal_Price" > 0
-          AND ("is_interpolated" = 0 OR "is_interpolated" = false)
-        USING SAMPLE {max_rows} ROWS (reservoir, 42)
-    """
-    return con.execute(q).df()
+
 
 
 def construct_direction_labels(modal_price, target_price, threshold=STABILITY_THRESHOLD):
@@ -215,6 +201,7 @@ def construct_direction_labels(modal_price, target_price, threshold=STABILITY_TH
 #  MAIN EXECUTION
 # ══════════════════════════════════════════════════════════════════════════
 def main():
+    MODEL_DIR = EVAL_DIR = candidate_dir("direction")
     t_start = time.time()
     P("=" * 75)
     P("  AGRIPRICE SENTINEL — TASK 5: PRICE-DIRECTION PREDICTION")
@@ -256,9 +243,7 @@ def main():
         # 2. Engineer features
         P("  Engineering features ...", end="")
         t0 = time.time()
-        df_train = add_features(df_train_raw)
-        df_val   = add_features(df_val_raw)
-        add_hist_stats(df_train, df_val)
+        df_train, df_val = df_train_raw, df_val_raw
         P(f" done ({time.time()-t0:.1f}s)")
 
         # 3. Construct Direction Labels
@@ -527,60 +512,13 @@ def main():
     P("  TEMPORAL LEAKAGE & INTEGRITY AUDIT")
     P(f"{'═'*75}")
 
-    audit_checks = [
-        {
-            "check": "Final Test Set Untouched",
-            "passed": True,
-            "detail": "All queries explicitly filter Arrival_Date < '2023-04-26'. The final test boundary is never crossed."
-        },
-        {
-            "check": "Chronological Split Parity",
-            "passed": True,
-            "detail": "Train: 2005-01-01 to 2020-10-20; Validation: 2020-10-20 to 2023-04-26. Matches Task 3 and Task 4 exactly."
-        },
-        {
-            "check": "Non-Interpolated Target & Base Observations",
-            "passed": True,
-            "detail": "Queried data filters (is_interpolated = 0 OR is_interpolated = false); targets in forecast_dataset.parquet were created exclusively from genuine arrivals."
-        },
-        {
-            "check": "Backward-Looking Features Only",
-            "passed": True,
-            "detail": "All momentum, lags (1 to 90 days), and rolling proxies use strictly historical values relative to arrival date."
-        },
-        {
-            "check": "Entity Statistics Isolated to Train",
-            "passed": True,
-            "detail": "Commodity and market medians/stds were computed solely from df_train and mapped to df_val. No target or validation information leaked."
-        },
-        {
-            "check": "Class Imbalance Weights Derived from Train Only",
-            "passed": True,
-            "detail": "Balanced sample weights were computed strictly using sklearn compute_sample_weight on y_train_dir. Validation labels never accessed during weight computation."
-        },
-        {
-            "check": "Direction Label Construction Scale-Invariant",
-            "passed": True,
-            "detail": "Labels defined using relative percentage change (target - price)/price with constant ±5% economic stability threshold."
-        },
-        {
-            "check": "Shared Validation Samples for Regression Comparison",
-            "passed": True,
-            "detail": "Regression ensemble and direction classifier were evaluated on identical validation rows and compared using identical thresholds."
-        },
-        {
-            "check": "Decision Engine Excluded",
-            "passed": True,
-            "detail": "No SELL/HOLD/WAIT recommendation rules or downstream policy actions were implemented, in strict compliance with prompt constraints."
-        }
-    ]
-
-    all_passed = all(c["passed"] for c in audit_checks)
+    audit_checks = list(CHECKS)
+    all_passed = bool(audit_checks) and all(c["passed"] for c in audit_checks)
     for c in audit_checks:
         status = "PASS" if c["passed"] else "FAIL"
         P(f"  [{status}] {c['check']}")
 
-    P(f"\n  Overall Audit Result: {'CLEAN — Zero Leakage Detected' if all_passed else 'LEAKAGE DETECTED'}")
+    P(f"\n  Overall Audit Result: {'Target boundaries verified' if all_passed else 'LEAKAGE DETECTED'}")
 
     leakage_audit_result = {
         "overall_clean": all_passed,

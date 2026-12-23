@@ -16,8 +16,6 @@ P = lambda *a, **kw: (print(*a, **kw), sys.stdout.flush())
 
 # ── Paths ────────────────────────────────────────────────────────────────
 PARQUET   = "data/processed/forecast_dataset.parquet"
-OUT_DIR   = "evaluation_results/walk_forward"
-os.makedirs(OUT_DIR, exist_ok=True)
 
 # ── Columns to pull from parquet ─────────────────────────────────────────
 BASE_COLS = [
@@ -72,87 +70,11 @@ HORIZONS = {
 
 # ── Feature sets (from new_feature_config.json) ─────────────────────────
 # Loaded at runtime to stay consistent with the experiment that produced the models
-with open("evaluation_results/new_feature_config.json") as f:
-    FEATURE_SETS = json.load(f)
+from app.services.xgb import SCHEMA
+from scripts.causal_training import query_data, candidate_dir
+FEATURE_SETS = SCHEMA["features"]
 
 
-# ── Feature engineering (same as train_ablation.py) ──────────────────────
-def add_features(df):
-    """Add engineered features. All backward-looking only."""
-    df = df.copy()
-    p = df["Modal_Price"]
-
-    # 1. Price momentum
-    for lag in [1, 3, 7, 14, 30, 60, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"price_change_{lag}"] = p - df[col]
-
-    # 2. Percentage returns
-    for lag in [1, 7, 30, 90]:
-        col = f"modal_price_lag_{lag}"
-        if col in df.columns:
-            df[f"return_{lag}"] = (p - df[col]) / df[col].replace(0, np.nan)
-
-    # 3. Volatility proxies
-    lag14 = [f"modal_price_lag_{l}" for l in [1,3,7,14]]
-    lag60 = [f"modal_price_lag_{l}" for l in [1,3,7,14,30,60]]
-    lag90 = [f"modal_price_lag_{l}" for l in [1,3,7,14,30,60,90]]
-    df["rolling_std_14_proxy"] = df[lag14].std(axis=1)
-    df["rolling_std_60_proxy"] = df[lag60].std(axis=1)
-    df["rolling_std_90_proxy"] = df[lag90].std(axis=1)
-
-    # 4. Rolling stats from lags
-    df["rolling_median_7_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1,3,7]]].median(axis=1)
-    df["rolling_median_30_proxy"] = df[[f"modal_price_lag_{l}" for l in [1,3,7,14,30]]].median(axis=1)
-    df["rolling_median_90_proxy"] = df[lag90].median(axis=1)
-    df["rolling_min_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1,3,7,14,30]]].min(axis=1)
-    df["rolling_max_30_proxy"]  = df[[f"modal_price_lag_{l}" for l in [1,3,7,14,30]]].max(axis=1)
-    df["rolling_min_90_proxy"]  = df[lag90].min(axis=1)
-    df["rolling_max_90_proxy"]  = df[lag90].max(axis=1)
-
-    # 5. Price position
-    df["distance_from_roll_mean_30"] = p - df["modal_price_roll_mean_30"]
-    df["distance_from_roll_mean_7"]  = p - df["modal_price_roll_mean_7"]
-    r30 = df["rolling_max_30_proxy"] - df["rolling_min_30_proxy"]
-    r90 = df["rolling_max_90_proxy"] - df["rolling_min_90_proxy"]
-    df["position_in_30d_range"] = (p - df["rolling_min_30_proxy"]) / r30.replace(0, np.nan)
-    df["position_in_90d_range"] = (p - df["rolling_min_90_proxy"]) / r90.replace(0, np.nan)
-
-    # 6. Seasonal
-    dt = pd.to_datetime(df["Arrival_Date"])
-    df["quarter"]      = dt.dt.quarter
-    df["week_of_year"]  = dt.dt.isocalendar().week.astype(int).values
-    df["sin_week"]      = np.sin(2 * np.pi * df["week_of_year"] / 52)
-    df["cos_week"]      = np.cos(2 * np.pi * df["week_of_year"] / 52)
-    df["sin_quarter"]   = np.sin(2 * np.pi * df["quarter"] / 4)
-    df["cos_quarter"]   = np.cos(2 * np.pi * df["quarter"] / 4)
-
-    # 7. Relative entity features (within-subset, same-date)
-    comm_med = df.groupby(["Commodity", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_comm_date"] = p / comm_med.replace(0, np.nan)
-    mkt_med = df.groupby(["Market", dt.dt.date])["Modal_Price"].transform("median")
-    df["relative_to_market_date"] = p / mkt_med.replace(0, np.nan)
-
-    return df
-
-
-def add_hist_stats(df_train, df_val):
-    """Entity historical stats computed ONLY from train -> mapped to val (leakage-safe)."""
-    cm = df_train.groupby("Commodity")["Modal_Price"].median()
-    cs = df_train.groupby("Commodity")["Modal_Price"].std()
-    mm = df_train.groupby("Market")["Modal_Price"].median()
-    ms = df_train.groupby("Market")["Modal_Price"].std()
-    for df in [df_train, df_val]:
-        df["hist_comm_median"]   = df["Commodity"].map(cm)
-        df["hist_comm_std"]      = df["Commodity"].map(cs)
-        df["hist_market_median"] = df["Market"].map(mm)
-        df["hist_market_std"]    = df["Market"].map(ms)
-        df["price_vs_comm_hist"]   = df["Modal_Price"] / df["hist_comm_median"].replace(0, np.nan)
-        df["price_vs_market_hist"] = df["Modal_Price"] / df["hist_market_median"].replace(0, np.nan)
-
-
-# ── Metrics ──────────────────────────────────────────────────────────────
 def calc_metrics(y_true, y_pred, y_prev):
     mae  = float(mean_absolute_error(y_true, y_pred))
     rmse = float(np.sqrt(mean_squared_error(y_true, y_pred)))
@@ -168,6 +90,7 @@ def calc_metrics(y_true, y_pred, y_prev):
 #  MAIN
 # ══════════════════════════════════════════════════════════════════════════
 def main():
+    OUT_DIR = candidate_dir('walk-forward')
     P("=" * 70)
     P("  WALK-FORWARD VALIDATION")
     P("=" * 70)
@@ -198,29 +121,8 @@ def main():
             # ── Extract train ────────────────────────────────────────
             P(f"    Querying train rows ...", end="")
             t0 = time.time()
-            train_q = f"""
-                SELECT {COL_STR}
-                FROM '{PARQUET}'
-                WHERE "Arrival_Date" >= '{w['train_start']}'
-                  AND "Arrival_Date" < '{w['train_end']}'
-                  AND "{target}" IS NOT NULL
-                USING SAMPLE {MAX_TRAIN} ROWS (reservoir, 42)
-            """
-            df_train = con.execute(train_q).df()
-            P(f" {len(df_train):,} rows ({time.time()-t0:.1f}s)")
-
-            # ── Extract val ──────────────────────────────────────────
-            P(f"    Querying val rows ...", end="")
-            t0 = time.time()
-            val_q = f"""
-                SELECT {COL_STR}
-                FROM '{PARQUET}'
-                WHERE "Arrival_Date" >= '{w['val_start']}'
-                  AND "Arrival_Date" < '{w['val_end']}'
-                  AND "{target}" IS NOT NULL
-                USING SAMPLE {MAX_VAL} ROWS (reservoir, 42)
-            """
-            df_val = con.execute(val_q).df()
+            df_train = query_data(con, w["train_start"], w["train_end"], target, MAX_TRAIN)
+            df_val = query_data(con, w["val_start"], w["val_end"], target, MAX_VAL)
             P(f" {len(df_val):,} rows ({time.time()-t0:.1f}s)")
 
             # ── Leakage checks ───────────────────────────────────────
@@ -232,7 +134,7 @@ def main():
                 "horizon": h_name,
                 "train_date_range": f"{df_train['Arrival_Date'].min()} -> {train_max}",
                 "val_date_range":   f"{val_min} -> {df_val['Arrival_Date'].max()}",
-                "train_max_before_val_start": bool(train_max < pd.to_datetime(w["val_start"])),
+                "train_max_before_val_start": bool(train_max + pd.Timedelta(days=int(h_name[:-1])) < pd.to_datetime(w["val_start"])),
                 "val_min_at_or_after_val_start": bool(val_min >= pd.to_datetime(w["val_start"])),
                 "no_overlap": bool(train_max < val_min),
             }
@@ -244,9 +146,7 @@ def main():
             # ── Feature engineering ──────────────────────────────────
             P(f"    Engineering features ...", end="")
             t0 = time.time()
-            df_train = add_features(df_train)
-            df_val   = add_features(df_val)
-            add_hist_stats(df_train, df_val)
+
             P(f" done ({time.time()-t0:.1f}s)")
 
             # ── Prepare arrays ───────────────────────────────────────

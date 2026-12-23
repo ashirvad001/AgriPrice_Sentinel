@@ -48,9 +48,9 @@ class ForecastRepository:
             raw = row.raw_data if isinstance(row.raw_data, dict) else {}
             records.append({
                 "date": row.fetch_date, "modal_price": row.modal_price, "min_price": row.min_price,
-                "max_price": row.max_price, "arrivals_tonnes": raw.get("arrivals_tonnes", 0),
-                "rainfall_mm": raw.get("rainfall_mm", 0), "max_temp": raw.get("max_temp"),
-                "min_temp": raw.get("min_temp"), "freight_index": raw.get("freight_index", 100),
-                "futures_price": raw.get("futures_price"), "msp": raw.get("msp", 0),
+                "max_price": row.max_price, "arrivals_tonnes": raw.get("arrivals_tonnes"),
+                "rainfall_mm": raw.get("rainfall_mm"), "max_temp": raw.get("max_temp"),
+                "min_temp": raw.get("min_temp"), "freight_index": raw.get("freight_index"),
+                "futures_price": raw.get("futures_price"), "msp": raw.get("msp"),
             })
         return records

@@ -22,6 +22,9 @@ logger = logging.getLogger("precompute")
 @celery_app.task(name="app.tasks.precompute.precompute_forecasts")
 def precompute_forecasts():
     """Run fresh model inference for monitored crop/mandi pairs and cache the result."""
+    from app.config import get_settings
+    if get_settings().FORECAST_PROVIDER == "xgboost":
+        return {"skipped": "Historical replay requires an explicit origin"}
     overall_start = time.time()
     logger.info("=" * 60)
     logger.info("  NIGHTLY FORECAST PRE-COMPUTE")

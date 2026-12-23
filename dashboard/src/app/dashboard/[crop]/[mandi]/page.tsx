@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { MarketStatus } from "@/components/MarketStatus";
+import CropMandiSelector from "@/components/CropMandiSelector";
 import TopBar from "@/components/TopBar";
 import dynamic from "next/dynamic";
+const DiscreteForecast = dynamic(() => import("@/components/DiscreteForecast"), { ssr: false });
 const ForecastChart = dynamic(() => import("@/components/ForecastChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 const ShapChart = dynamic(() => import("@/components/ShapChart"), { ssr: false, loading: () => <div className="bg-slate-800/60 border border-slate-700/50 rounded-2xl p-6 h-[420px] animate-pulse" /> });
 import AlertForm from "@/components/AlertForm";
-import { useForecast, useMarketTime, useMarkets, usePriceHistory, useShapFeatures } from "@/lib/api";
+import { useForecast, useMarketTime, useMarkets, usePreparedReplays, usePriceHistory, useShapFeatures } from "@/lib/api";
 import { CROPS } from "@/lib/crops";
 import { useAuth } from "@/lib/auth-context";
 
@@ -30,13 +32,19 @@ export default function DashboardPage() {
   const mandiStr = decodeSegment(params.mandi as string);
   
   const [horizon, setHorizon] = useState(30);
-  const seriesId = useSearchParams().get("series_id") ?? undefined;
+  const search = useSearchParams();
+  const seriesId = search.get("series_id") ?? undefined;
   const catalog = useMarkets();
   const selected = catalog.data?.find(m => m.series_id === seriesId);
-  const prediction = useForecast(cropStr, mandiStr, horizon, seriesId);
-  const prices = usePriceHistory(cropStr, mandiStr, 365, seriesId, selected?.last_observation_date);
-  const explanation = useShapFeatures(cropStr);
-  const forecast = prediction.isError ? undefined : prediction.data;
+  const [origin, setOrigin] = useState<string | undefined>(() => search.get("replay") ?? undefined);
+  const replay = origin !== undefined;
+  const windows = usePreparedReplays(replay);
+  const prediction = useForecast(cropStr, mandiStr, replay ? 90 : horizon, seriesId, origin);
+  const prices = usePriceHistory(origin === "" ? "" : cropStr, mandiStr, 365, seriesId, origin ?? selected?.last_observation_date);
+  const explanation = useShapFeatures(replay ? "" : cropStr);
+  const result = prediction.isError ? undefined : prediction.data;
+  const sparse = result && "model_name" in result ? result : undefined;
+  const forecast = result && !("model_name" in result) && !replay ? result : undefined;
   const history = prices.isError ? undefined : prices.data;
   const latest = history?.prices.findLast(p => p.modal_price != null);
   const { now, historyIsStale, forecastIsStale } = useMarketTime();
@@ -69,7 +77,9 @@ export default function DashboardPage() {
 
   return (
     <div className="dark min-h-screen bg-slate-950 text-slate-100 pb-20">
-      <TopBar
+      {replay ? <div className="p-4 bg-slate-900">
+        <CropMandiSelector currentCrop={cropStr} currentMandi={mandiStr} seriesId={seriesId} />
+      </div> : <TopBar
         key={JSON.stringify([cropStr, mandiStr, seriesId])}
         seriesId={seriesId}
         lastObservation={latest?.date}
@@ -80,17 +90,40 @@ export default function DashboardPage() {
         currentPrice={latest?.modal_price ?? null}
         recommendation={recommendation}
         generatedAt={forecast?.generated_at ?? null}
-      />
+      />}
       
       <div className="max-w-[1400px] mx-auto px-3 sm:px-6 mt-4 sm:mt-6 space-y-4 sm:space-y-6">
-        {/* Greeting + Horizon Toggle + Stats Row */}
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <button aria-pressed={!replay} className="rounded-lg bg-slate-800 px-4 py-2 aria-pressed:bg-emerald-700" onClick={() => setOrigin(undefined)}>Live forecast</button>
+          <button aria-pressed={replay} className="rounded-lg bg-slate-800 px-4 py-2 aria-pressed:bg-amber-800" onClick={() => setOrigin(origin ?? "")}>Historical Replay</button>
+          {replay && <>
+            <label>Prepared dates <select className="ml-2 rounded-lg bg-slate-800 px-3 py-2 max-w-full"
+              value={windows.data?.findIndex(w => w.series_id === seriesId && w.forecast_origin === origin) ?? -1}
+              onChange={event => {
+                const w = windows.data?.[Number(event.target.value)];
+                if (!w) return;
+                if (w.series_id === seriesId) setOrigin(w.forecast_origin);
+                else window.location.assign("/dashboard/" + encodeURIComponent(w.crop) + "/" + encodeURIComponent(w.mandi)
+                  + "?series_id=" + w.series_id + "&replay=" + w.forecast_origin);
+              }}>
+              <option value={-1} disabled>{windows.isLoading ? "Loading…" : windows.data?.length ? "Choose a market" : "No prepared dates"}</option>
+              {windows.data?.map((w, i) => <option key={w.series_id + w.forecast_origin} value={i}>
+                {w.crop} · {w.mandi} · {w.forecast_origin}
+              </option>)}
+            </select></label>
+            <label>Forecast origin <input className="ml-2 rounded-lg bg-slate-800 px-3 py-2" type="date" value={origin}
+              max={selected?.last_observation_date} onChange={event => setOrigin(event.target.value)} /></label>
+            <p className="text-amber-200">Historical observations only. Selling advice and alerts are disabled.</p>
+            {windows.isError && <MarketStatus query={windows} action="Prepared dates" />}
+          </>}
+        </div>
         <div className="flex flex-col gap-4">
           {/* Top row: greeting + horizon */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <p className="text-sm text-slate-400">{greeting} — viewing <span className="text-white font-medium">{cropStr}</span> forecast</p>
 
             {/* Horizon tabs */}
-            <div className="flex items-center gap-1 bg-slate-800/60 p-1 rounded-xl border border-slate-700/50">
+            {!replay && <div className="flex items-center gap-1 bg-slate-800/60 p-1 rounded-xl border border-slate-700/50">
               {[30, 60, 90].map((d) => {
                 const isActive = horizon === d;
                 return (
@@ -114,21 +147,21 @@ export default function DashboardPage() {
                   </button>
                 );
               })}
-            </div>
+            </div>}
           </div>
 
           <MarketStatus query={prediction} action="Forecast"
             stale={staleForecast ? "Stale forecast. Selling advice is hidden until the model refreshes." : undefined} />
           <MarketStatus query={prices} action="Price history"
-            empty={!latest ? history?.last_observation_date ? "No reports in this date range." : "No historical data for this market." : undefined}
-            stale={staleHistory || history?.freshness === "stale" ? "Stale market data. Selling advice is hidden." : undefined} />
-          {history?.last_observation_date && <div className="text-sm text-slate-300 space-y-1">
+            empty={origin !== "" && !latest ? history?.last_observation_date ? "No reports in this date range." : "No historical data for this market." : undefined}
+            stale={!replay && (staleHistory || history?.freshness === "stale") ? "Stale market data. Selling advice is hidden." : undefined} />
+          {!replay && history?.last_observation_date && <div className="text-sm text-slate-300 space-y-1">
             <p>{[history.district, history.state, history.variety, history.grade].filter(Boolean).join(" · ")}</p>
             <p>Last observation {history.last_observation_date} · {history.unit} · Source {history.source}</p>
           </div>}
           {latest && <p className="text-xs text-slate-400">Latest reported price on {latest.date} · ₹{latest.modal_price?.toLocaleString("en-IN")}/quintal</p>}
 
-          {/* Stats chips row */}
+          {!replay && !sparse && (
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {/* Avg predicted price */}
             <div className={`px-3 sm:px-4 py-2 rounded-xl border transition-all duration-300 ${switching ? "animate-pulse bg-slate-800/60 border-slate-700" : "bg-slate-800/60 border-slate-700/50"}`}>
@@ -162,11 +195,11 @@ export default function DashboardPage() {
                 {recommendationReason}
               </p>
             )}
-          </div>
+          </div>)}
         </div>
 
         {/* Charts Row — stacks on mobile (TASK 15) */}
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6">
+        {sparse ? <DiscreteForecast result={sparse} history={history} /> : <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 sm:gap-6">
           <div className="xl:col-span-2">
             {(forecast || latest || chartLoading) && <ForecastChart
                forecast={forecast}
@@ -175,17 +208,17 @@ export default function DashboardPage() {
                isLoading={chartLoading}
             />}
           </div>
-          <div className="xl:col-span-1">
+          {!replay && <div className="xl:col-span-1">
             {explanation.isError
               ? <MarketStatus query={explanation} action="Explanation" />
               : <ShapChart features={explanation.data} isLoading={explanation.isLoading} />}
-          </div>
-        </div>
+          </div>}
+        </div>}
         
         {/* Alerts Row */}
-        <div className="pt-6 sm:pt-10">
+        {!replay && <div className="pt-6 sm:pt-10">
           <AlertForm />
-        </div>
+        </div>}
       </div>
     </div>
   );

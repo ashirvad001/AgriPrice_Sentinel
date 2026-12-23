@@ -42,6 +42,19 @@ def _build_readiness_payload(ready: bool, reason: str | None = None) -> dict:
 
 
 def _run_startup_model_probe() -> dict:
+    if settings.FORECAST_PROVIDER == "xgboost":
+        from app.services.xgb import BundleError, registry, SCHEMA
+        try:
+            registry(settings.XGBOOST_BUNDLE)
+            ready = True
+        except BundleError:
+            ready = False
+        return {
+            "status": "ready" if ready else "not_ready", "provider": "xgboost",
+            "version": SCHEMA["version"], "live_approved": SCHEMA["live_approved"],
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "reason": None if ready else "Model bundle unavailable or incompatible",
+        }
     ready, detail = ForecastService.probe_model_readiness(CANARY_CROP, CANARY_MANDI)
     if ready:
         logger.info(f"Startup model readiness probe passed for {detail}")
@@ -72,7 +85,7 @@ app = FastAPI(
     description=(
         "**Crop price forecasting API** for Indian mandi markets.\n\n"
         "Provides:\n"
-        "- Multi-step LSTM forecasts with 95% confidence intervals\n"
+        "- Provider-specific forecasts including historical XGBoost replay\n"
         "- Historical price data from 16+ crops\n"
         "- Farmer price-alert subscriptions\n"
         "- JWT authentication\n"

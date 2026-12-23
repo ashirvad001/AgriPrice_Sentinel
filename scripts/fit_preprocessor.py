@@ -1,6 +1,6 @@
 """
 Fit preprocessing artifacts (scaler statistics, categorical encodings) on the
-TRAIN split only.  Saves to data/processed/preprocessor.json.
+TRAIN split only.  Saves to data/processed/preprocessor_causal.json.
 
 Uses DuckDB to compute statistics out-of-core — never loads the full 75M-row
 dataset into RAM.
@@ -11,8 +11,8 @@ import time
 import duckdb
 
 INPUT  = "data/processed/forecast_dataset.parquet"
-CONFIG = "data/processed/split_config.json"
-OUTPUT = "data/processed/preprocessor.json"
+CONFIG = "data/processed/split_config_causal.json"
+OUTPUT = "data/processed/preprocessor_causal.json"
 
 # ── Feature lists ────────────────────────────────────────────────────────
 NUMERIC_FEATURES = [
@@ -58,6 +58,7 @@ def main() -> None:
     with open(CONFIG) as f:
         config = json.load(f)
 
+    train_start = config["splits"]["train_start"]
     train_end = config["splits"]["train_end"]
 
     con = duckdb.connect(":memory:")
@@ -81,7 +82,7 @@ def main() -> None:
     query = f"""
         SELECT {agg_sql}
         FROM '{INPUT}'
-        WHERE Arrival_Date <= TIMESTAMP '{train_end}'
+        WHERE Arrival_Date >= TIMESTAMP '{train_start}' AND Arrival_Date < TIMESTAMP '{train_end}' AND is_interpolated=0
     """
     row = con.execute(query).fetchone()
     col_names = [desc[0] for desc in con.description]
@@ -124,13 +125,13 @@ def main() -> None:
 
     commodity_vals = [r[0] for r in con.execute(f"""
         SELECT DISTINCT Commodity FROM '{INPUT}'
-        WHERE Arrival_Date <= TIMESTAMP '{train_end}'
+        WHERE Arrival_Date >= TIMESTAMP '{train_start}' AND Arrival_Date < TIMESTAMP '{train_end}' AND is_interpolated=0
         ORDER BY Commodity
     """).fetchall()]
 
     market_vals = [r[0] for r in con.execute(f"""
         SELECT DISTINCT Market FROM '{INPUT}'
-        WHERE Arrival_Date <= TIMESTAMP '{train_end}'
+        WHERE Arrival_Date >= TIMESTAMP '{train_start}' AND Arrival_Date < TIMESTAMP '{train_end}' AND is_interpolated=0
         ORDER BY Market
     """).fetchall()]
 
@@ -157,7 +158,7 @@ def main() -> None:
         "train_end": train_end,
     }
 
-    with open(OUTPUT, "w") as f:
+    with open(OUTPUT, "x") as f:
         json.dump(preprocessor, f, indent=2)
 
     elapsed = time.perf_counter() - t0

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.schemas import ForecastDay, ForecastResponse
 from app.config import get_settings
 from app.logger import get_logger
+from app.market_data import freshness
 from app.repositories.forecast_repository import ForecastRepository
 from app.repositories.market_repository import AmbiguousMarket
 
@@ -201,9 +202,8 @@ class ForecastService:
             "freight_index",
             "futures_price",
         ]:
-            if column not in df.columns:
-                df[column] = 0.0
-        df = df.fillna(0.0)
+            if column not in df.columns or not np.isfinite(df[column].to_numpy(dtype=float)).all():
+                raise ForecastInferenceError(f"missing or invalid historical feature: {column}")
 
         features_df = engineer_features(df)
         if features_df.empty:
@@ -262,9 +262,20 @@ class ForecastService:
         force_refresh: bool = False,
     ) -> tuple[ForecastResponse, str]:
         """Generate a forecast using the trained model or fail with a 5xx error."""
-        cache_key = f"{FORECAST_CACHE_PREFIX}:{self.repo.series_id}:{crop.lower()}:{mandi.lower()}:{horizon}"
+        try:
+            records = await self.repo.fetch_historical_prices(crop, mandi, days=365)
+        except AmbiguousMarket as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        if not records:
+            raise HTTPException(status_code=503, detail="No matching market history for inference")
 
-        if self.repo.series_id and not force_refresh:
+        origin = records[-1]["date"]
+        if freshness(origin) not in ("today", "recent"):
+            raise HTTPException(status_code=503, detail="Stale market data cannot support live forecasting")
+        version = settings.KERAS_MODEL_VERSION
+        cache_key = f"{FORECAST_CACHE_PREFIX}:keras:{version}:live:{origin}:{self.repo.series_id}:{crop.lower()}:{mandi.lower()}:{horizon}"
+
+        if version and self.repo.series_id and not force_refresh:
             cached = await self.repo.get_cached_forecast(cache_key)
             if cached:
                 cached_response = ForecastResponse(**cached)
@@ -274,13 +285,6 @@ class ForecastService:
                     f"Ignoring cached non-model forecast for {crop}/{mandi} "
                     f"(source={cached_response.forecast_source})"
                 )
-
-        try:
-            records = await self.repo.fetch_historical_prices(crop, mandi, days=365)
-        except AmbiguousMarket as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
-        if not records:
-            raise HTTPException(status_code=503, detail="No matching market history for inference")
 
         msp_value = MSP_TABLE.get(crop.lower())
         base_price: float | None = None
@@ -356,7 +360,7 @@ class ForecastService:
             forecast=forecast_days,
         )
 
-        if self.repo.series_id:
+        if version and self.repo.series_id:
             await self.repo.set_cached_forecast(cache_key, response.model_dump(mode="json"), ttl=3600)
 
         return response, "model"
