@@ -11,23 +11,42 @@ from .schemas import Calculate, Compare, Forecast, History, Lookup, Result, Simu
 
 REGISTRY = {
     "lookup_catalog": (Lookup, "Discover exact crop, district, market, variety, grade and latest dates. Omit filters for all."),
-    "get_market_price": (Lookup, "One reported modal price. Use live for today and historical for archive or a date."),
-    "get_price_history": (History, "Historical observations and statistics for one series, up to 120 days before origin."),
+    "get_market_price": (Lookup, "One quote, including a historical price on a specific date. Set origin to that date. Use live for today."),
+    "get_price_history": (History, "Multiple observations for price history, trends or a range of up to 120 days. For a quote on one date use get_market_price."),
     "get_price_forecast": (Forecast, "Historical research estimate or selected frozen dashboard replay only."),
     "compare_mandis": (Compare, "Same-day compatible markets and net proceeds for user quantity. Use other_mandi for a pair."),
-    "simulate_selling_options": (Simulate, "Historical selling scenario or user hypothetical with explicit costs."),
+    "simulate_selling_options": (Simulate, "Calculate historical or hypothetical proceeds. Use this for expense details and cost changes too."),
     "calculate_break_even_price": (Calculate, "Future quote needed to match historical net after user expenses and loss."),
+}
+
+AMOUNT_DESCRIPTIONS = {
+    "quantity_q": "Lot quantity in quintals",
+    "storage_inr_per_q_month": "Monthly storage in INR per quintal",
+    "storage_loss_pct": "Explicit storage loss percentage",
+    "now_transport_inr": "Transport for the original sale in INR per lot",
+    "future_transport_inr": "Future transportation in INR per lot",
+    "transport_inr": "Transport to the selected market in INR per lot",
+    "other_transport_inr": "Transport to the other market in INR per lot",
+    "hypothetical_price": "User-specified hypothetical selling price in INR per quintal",
 }
 
 
 def definition(name, schema, description):
     parameters = schema.model_json_schema()
-    # Portable JSON types. Precise Decimal limits and validation remain server-side.
+    parameters.pop("title", None)
+    # Omission represents an unknown field. Avoid mixing nullable unions and
+    # non-nullable numeric fields in tool calls. Local Decimal checks still apply.
     for key, prop in parameters["properties"].items():
-        if key.endswith(("_inr", "_pct", "_month", "_q", "_price")):
-            parameters["properties"][key] = {"type": "number", "description": "Explicit user assumption only"}
-        else:
-            prop.pop("default", None)
+        if key in AMOUNT_DESCRIPTIONS:
+            parameters["properties"][key] = {"type": "number", "description": AMOUNT_DESCRIPTIONS[key]}
+            continue
+        if "anyOf" in prop:
+            non_null, = (option for option in prop.pop("anyOf") if option.get("type") != "null")
+            prop.update(non_null)
+        if "const" in prop:
+            prop["enum"] = [prop.pop("const")]
+        prop.pop("default", None)
+        prop.pop("title", None)
     return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
 
 

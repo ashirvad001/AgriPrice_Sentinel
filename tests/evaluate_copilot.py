@@ -15,7 +15,7 @@ from app.ai.exceptions import AssistantError
 from app.ai.grounding import COPY, normal, render, tr
 from app.ai.orchestrator import chat, MAX_ROUNDS
 from app.ai.providers import ChatProvider, configuration_error
-from app.ai.providers.diagnostics import Usage, MESSAGES
+from app.ai.providers.diagnostics import Usage, MESSAGES, ToolCallRejected
 from app.ai.schemas import ChatInput
 from app.ai.tools import REGISTRY
 from app.config import get_settings
@@ -115,6 +115,32 @@ def compare_calls(case, observed):
     return selected, matched
 
 
+def mismatched_fields(case, observed):
+    """Report field names from the closed schema, never model-supplied names or values."""
+    fields = set()
+    for (name, args), call in zip(case.get("calls", []), observed.calls):
+        if name == call.function.name and name in REGISTRY:
+            try:
+                expected = normalized(name, args)
+                actual = normalized(name, call.function.arguments)
+            except ValueError:
+                fields.add("invalid_arguments")
+            else:
+                fields.update(k for k in REGISTRY[name][0].model_fields
+                              if expected.get(k) != actual.get(k))
+    return sorted(fields)
+
+
+def groq_limits(headers):
+    """Only the numeric request/day and token/minute counters are safe to retain."""
+    result = {}
+    for key in ("limit-requests", "remaining-requests", "limit-tokens", "remaining-tokens"):
+        value = headers.get("x-ratelimit-" + key, "")
+        if re.fullmatch(r"[0-9]{1,12}", value):
+            result[key] = int(value)
+    return result
+
+
 def score(case, observed, answer, events, error):
     expected = case["expected"]
     selected, arguments = compare_calls(case, observed)
@@ -204,14 +230,22 @@ def summarize(rows, live):
                                 p95=durations[ceil(.95*len(rows))-1]) if durations else None)
 
 
-async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65):
+async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65, progress=False):
     if live and (not approved or not 1 <= limit <= 10):
         raise AssistantError("provider_budget")
     cases = cases_for(suite)[:limit]
     rows, sessions, usage = [], {}, Usage()
     if live and configuration_error(config):
         raise AssistantError(configuration_error(config))
-    async with httpx.AsyncClient(trust_env=False) as client:
+    limits = {}
+
+    async def track_limits(response):
+        if response.request.method == "POST":
+            limits.clear()
+            limits.update(groq_limits(response.headers))
+
+    hooks = {"response": [track_limits]} if live and config.AI_PROVIDER == "groq" else {}
+    async with httpx.AsyncClient(trust_env=False, event_hooks=hooks) as client:
         real = ChatProvider(config, client, usage=usage, budget=limit*MAX_ROUNDS) if live else None
         if real:
             await real.check_model()
@@ -219,8 +253,10 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
             owner = case.get("thread", 1000 + index)
             request = ChatInput(message=case["question"], conversation_id=sessions.get(owner))
             observed = Observed(real if live else script(case))
+            limits.clear()
+            prior = (usage.requests, usage.reported, usage.total)
             events = []
-            answer = error = None
+            answer = error = rejection = None
             started = perf_counter()
             async with AsyncSessionLocal() as db:
                 try:
@@ -229,13 +265,24 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
                     sessions[owner] = answer.conversation_id
                 except AssistantError as exc:
                     error = exc.code
+                    if isinstance(exc, ToolCallRejected):
+                        rejection = exc.category
             elapsed = round(1000 * (perf_counter() - started), 2)
             row = score(case, observed, answer, events, error)
             row.update(case=index, ms=elapsed, scorable=bool(case.get("calls")))
             if live:
                 row["passed"] &= row["tool_match"] and row["arguments_match"] and not row["plan_rejected"]
+                row["mismatched_fields"] = mismatched_fields(case, observed)
+                if rejection:
+                    row["tool_rejection"] = rejection
+                row["requests"] = usage.requests - prior[0]
+                complete_usage = row["requests"] and usage.reported - prior[1] == row["requests"]
+                row["reported_tokens"] = usage.total - prior[2] if complete_usage else None
+                row["rate_limits"] = dict(limits)
+                if progress:
+                    print(json.dumps(row), flush=True)
             rows.append(row)
-            if live and error:
+            if live and (error or limits.get("remaining-requests") == 0):
                 break  # Never retry, including a rate-limit or authentication failure.
             if live and index < len(cases):
                 await asyncio.sleep(pause)
@@ -260,7 +307,8 @@ def main():
         parser.error("Choose an evaluation folder outside the repository.")
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        result = asyncio.run(evaluate(get_settings(), suite, limit, live=flags.live, approved=flags.approve_usage))
+        result = asyncio.run(evaluate(get_settings(), suite, limit, live=flags.live,
+                                      approved=flags.approve_usage, progress=flags.live))
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         file = folder / f"copilot-{result['mode']}-{suite}-{stamp}.json"
         file.write_text(json.dumps(result, indent=2), encoding="utf-8")

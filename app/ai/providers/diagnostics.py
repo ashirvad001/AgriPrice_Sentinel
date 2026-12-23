@@ -26,6 +26,26 @@ MESSAGES = {
 }
 
 
+class ToolCallRejected(AssistantError):
+    """Preserve a fixed diagnostic for evaluations. Never keep the attempted call."""
+
+    def __init__(self, error):
+        super().__init__("provider_function", 502)
+        failed = error.get("failed_generation")
+        reason = failed.get("reason", "") if isinstance(failed, dict) else ""
+        hint = f"{error.get('message', '')} {reason}".lower()
+        self.category = "unspecified"
+        for category, patterns in (
+            ("invalid_json", ("not valid json", "invalid json", "malformed json")),
+            ("unknown_tool", ("not in request.tools", "unknown tool", "unknown function")),
+            ("extra_field", ("additional properties", "additionalproperties", "unexpected property")),
+            ("argument_schema", ("did not match schema", "failed to validate", "expected type")),
+        ):
+            if any(pattern in hint for pattern in patterns):
+                self.category = category
+                break
+
+
 def reject(status, payload):
     error = payload.get("error") if isinstance(payload, dict) else None
     error = error if isinstance(error, dict) else {}
@@ -46,7 +66,7 @@ def reject(status, payload):
         raise AssistantError("timeout", 504)
     if status in (400, 422):
         if code == "tool_use_failed":
-            raise AssistantError("provider_function", 502)
+            raise ToolCallRejected(error)
         if "response_format" in hint or "json" in code:
             raise AssistantError("provider_structured", 502)
         if "tool" in hint or "function" in hint:

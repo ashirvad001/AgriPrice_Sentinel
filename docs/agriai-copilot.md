@@ -96,6 +96,26 @@ English, Hindi and Hinglish are supported through language selection, common ali
 
 The backend retains canonical selections, user assumptions, language, mode and bounded tool statuses in memory. Market changes reset incompatible state. There are at most eight sessions per user and 512 total, with 30-minute lazy expiry. The UI keeps up to 24 turns in page memory. Reloads, restarts and process changes can lose context. Use a single API worker for the pilot. For replicas, move owner-scoped state, leases and rate counters to shared Redis with atomic operations, expiry, protected transport and a deletion policy. Avoid retaining raw transcripts. Structured log messages record timings, fixed tool names, outcomes, rejected plans and reported token totals.
 
+### Interpreting live verification
+
+The initial planning request contains names of saved market fields and assumptions.
+The backend resolves their values. The current question and compact evidence from
+tool results still go to the configured provider. A single price on a specified date
+uses `get_market_price`. A range or trend uses `get_price_history`. Optional inputs
+are omitted when unknown. Monetary amounts use JSON numbers in the stated units.
+
+Live evaluations print one sanitized row after each question and pause 65 seconds
+between questions. Groq's numeric request and token counters, when present, refer
+to the last completion request in that turn. They do not establish a billing plan.
+An error or a zero remaining daily request count stops the run. Count attempted
+questions separately from requested questions. Missing token usage stays unknown.
+
+Extra arguments fail strict grading even if they describe the right market.
+`mismatched_fields` contains schema names only. For `provider_function`, the optional
+`tool_rejection` category summarizes recognized validation messages. An unspecified
+category means the provider supplied no recognized reason. Keep raw provider errors,
+failed generations, argument values and authorization headers out of reports.
+
 ## Offline verification
 
 - Run `python -m pytest tests/test_copilot.py tests/test_provider_verification.py -q` from the root with test database settings. Provider HTTP tests use HTTPX MockTransport. Unit database rows are synthetic fixtures.
