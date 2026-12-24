@@ -39,7 +39,7 @@ def validate_units(text):
     # units from the clarification question and the labeled dashboard fields.
     if re.search(r"[$€£]|\b(?:usd|eur|dollars?|kg|kilograms?|tons?|tonnes?|bags?|quintals? per day)\b", text, re.I):
         raise Need("invalid")
-    if amounts(text, "commission|loading|unloading|tax|insurance|other expenses|other costs"):
+    if amounts(text, "loading|unloading|tax|insurance|other expenses|other costs"):
         raise Need("expenses")
     for part in re.split(r"[,;]|\band\b|और", text, flags=re.I):
         if re.search(STORAGE, part, re.I) and re.search(
@@ -77,6 +77,14 @@ def scenario(sel, a, text, manual):
     validated_inputs(sel, a, text)
     if not sel.horizon_days:
         raise Need("horizon")
+    commission = amounts(text, "commission")
+    if commission or a.commission_pct is not None:
+        if (commission != [a.commission_pct] or not re.search(
+                r"commission\s*(?:is|of|to|at|=|:)?\s*\d+(?:\.\d+)?\s*(?:%|percent\b)", text, re.I)
+                or re.search(r"\b(now|future|later|origin) commission\b", text, re.I)):
+            raise Need("invalid")
+        if not a.zero_other_costs and (sel.now is None or sel.future is None):
+            raise Need("expenses")
     for key, label in [
         ("storage_inr_per_q_month", STORAGE),
         ("storage_loss_pct", "loss|नुकसान"),
@@ -117,6 +125,10 @@ def scenario(sel, a, text, manual):
             sel.storage_inr_per_q_month = Decimal(0)
     if any(getattr(sel, k) is None for k in ("now", "future", "storage_loss_pct", "storage_inr_per_q_month")):
         raise Need("expenses")
+    if commission:
+        for when in ("now", "future"):
+            costs = getattr(sel, when)
+            setattr(sel, when, costs.model_copy(update={"commission_pct": a.commission_pct}))
     cls = Hypothesis if manual and sel.hypothetical_price else Scenario
     return cls.model_validate(sel.model_dump(include=set(cls.model_fields), exclude_none=True))
 
@@ -171,6 +183,8 @@ async def calculate(db, m, sel, a, text, settings, t, threshold):
 
 async def compare(db, m, sel, a, text, t):
     validated_inputs(sel, a, text)
+    if amounts(text, "commission"):
+        raise Need("expenses")
     if (a.transport_inr is not None or a.other_transport_inr is not None or
             amounts(text, "transport")) and not (a.other_mandi and a.zero_other_costs):
         raise Need("expenses")

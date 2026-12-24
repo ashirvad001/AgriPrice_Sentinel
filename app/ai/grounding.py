@@ -147,7 +147,7 @@ def describe_result(lang, c):
     return heading + "\n" + line
 
 
-def render(lang, content, results):
+def render(lang, content, results, *, clarification="market"):
     invalid = False
     try:
         sections = Plan.model_validate_json(content or "").sections
@@ -171,7 +171,7 @@ def render(lang, content, results):
         if results and (key == "app" or any(r.status != "ok" for r in results)):
             continue
         if key in ("app", "costs", "forecast") or (not results and key in ("clarify", "unavailable")):
-            lines.append(tr(lang, *COPY["market" if key == "clarify" else key]))
+            lines.append(tr(lang, *COPY[clarification if key == "clarify" else key]))
     if any(r.card for r in results):
         lines.append(tr(lang, *COPY["notice"]))
     return "\n".join(dict.fromkeys(lines)) or tr(lang, *COPY["unavailable"]), invalid

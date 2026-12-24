@@ -1,0 +1,202 @@
+[
+  {
+    "language": "en",
+    "query": "Which APMC should a farmer select when registering on eNAM?",
+    "relevant": [
+      "registration:1:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "What bank details are required for FPO registration on eNAM?",
+    "relevant": [
+      "registration:3:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "Which payment methods can a trader use to pay the seller?",
+    "relevant": [
+      "traders:5:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "Is there an assaying fee for sellers?",
+    "relevant": [
+      "assaying:3:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "What is the role of SFAC in operating e-NAM?",
+    "relevant": [
+      "markets:5:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "How is FIFO used in foodgrain storage?",
+    "relevant": [
+      "storage:11:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "Which costs does CACP consider when recommending MSP?",
+    "relevant": [
+      "msp:5:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "How can a farmer complete PM Kisan e-KYC without an OTP?",
+    "relevant": [
+      "kisan:1:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "ई-नाम पर किसान अपना पंजीकरण कैसे करें?",
+    "relevant": [
+      "registration:1:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "क्या किसान बिना गुणवत्ता परीक्षण के ई-नाम पर फसल बेच सकते हैं?",
+    "relevant": [
+      "assaying:4:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "कृषि उपज की गुणवत्ता की जांच किस प्रयोगशाला में की जाती है?",
+    "relevant": [
+      "assaying:1:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "व्यापारी विक्रेता को डिजिटल भुगतान कैसे कर सकता है?",
+    "relevant": [
+      "traders:5:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "क्या न्यूनतम समर्थन मूल्य अलग-अलग राज्यों के लिए तय किया जाता है?",
+    "relevant": [
+      "msp:6:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "अनाज के भंडारण के लिए लकड़ी के क्रेट और बांस की चटाइयों का क्या उपयोग है?",
+    "relevant": [
+      "storage:5:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "पीएम किसान ऐप में चेहरे की पहचान से ई-केवाईसी कैसे होती है?",
+    "relevant": [
+      "kisan:1:1"
+    ]
+  },
+  {
+    "language": "hi",
+    "query": "ई-नाम की ऑनलाइन मंडी और मौजूदा मंडी व्यवस्था में क्या फर्क है?",
+    "relevant": [
+      "markets:1:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "eNAM par trader registration ke liye kaun se documents chahiye?",
+    "relevant": [
+      "traders:2:1",
+      "registration:2:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "Kya mandi mein buyer mobile app se registration kar sakta hai?",
+    "relevant": [
+      "traders:1:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "eNAM par electronic bidding se trading kaise hoti hai?",
+    "relevant": [
+      "traders:6:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "Assaying ke parameters har commodity ke liye same hain kya?",
+    "relevant": [
+      "assaying:2:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "Mandi ko eNAM join karne ke liye kya conditions hain?",
+    "relevant": [
+      "markets:3:1",
+      "registration:4:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "FCI godown mein stock inspections kaun karta hai?",
+    "relevant": [
+      "storage:10:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "MSP ke liye CACP kaun se cost concepts use karta hai?",
+    "relevant": [
+      "msp:5:1"
+    ]
+  },
+  {
+    "language": "hinglish",
+    "query": "PM Kisan app mein face authentication se eKYC ho sakti hai?",
+    "relevant": [
+      "kisan:1:1"
+    ]
+  },
+  {
+    "language": "en",
+    "query": "What will gold futures cost tomorrow?",
+    "relevant": []
+  },
+  {
+    "language": "en",
+    "query": "How do I reset my mobile phone screen lock?",
+    "relevant": []
+  },
+  {
+    "language": "hi",
+    "query": "कल आगरा में बारिश कितनी होगी?",
+    "relevant": []
+  },
+  {
+    "language": "hi",
+    "query": "मेरे खेत के लिए कौन सा ट्रैक्टर मॉडल सबसे अच्छा है?",
+    "relevant": []
+  },
+  {
+    "language": "hinglish",
+    "query": "Aaj Agra mandi mein wheat ka live rate kya hai?",
+    "relevant": []
+  },
+  {
+    "language": "hinglish",
+    "query": "Kya main apna PM Kisan helpline complaint number track kar sakta hoon?",
+    "relevant": []
+  }
+]

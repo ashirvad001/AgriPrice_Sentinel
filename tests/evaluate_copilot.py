@@ -18,6 +18,7 @@ from app.ai.orchestrator import chat, MAX_ROUNDS
 from app.ai.providers import ChatProvider, configuration_error
 from app.ai.providers.diagnostics import Usage, MESSAGES, ToolCallRejected
 from app.ai.schemas import ChatInput
+from app.ai.structured import parse_turn
 from app.ai.tools import REGISTRY, parse_arguments
 from app.config import get_settings
 from app.database import AsyncSessionLocal
@@ -71,8 +72,11 @@ def cases_for(suite):
     ]
 
 
-def script(case):
-    from tests.copilot_double import Script, calls, final
+def script(case, mode="native"):
+    from tests.copilot_double import Script, calls, final, structured
+    if mode == "structured":
+        (name, args), = case["calls"]
+        return Script(structured([name], case.get("language", "en"), **args))
     steps = [calls(*case["calls"])] if "calls" in case else []
     steps.append(AssistantError(case["failure"]) if case.get("failure") else
                  final(case["content"]) if "content" in case else final())
@@ -84,10 +88,20 @@ class Observed:
     def __init__(self, provider):
         self.provider, self.calls, self.content = provider, [], None
         self.contacted = False
+        self.requests = 0
+        self.intents = []
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, **kwargs):
         self.contacted = True
-        response = await self.provider.complete(messages, tools)
+        self.requests += 1
+        response = await self.provider.complete(messages, tools, **kwargs)
+        if kwargs.get("output") == "intent":
+            from app.ai.providers import Function
+            from types import SimpleNamespace
+            turn, actions, self.content = parse_turn(response)
+            self.intents = turn.intents
+            self.calls.extend(SimpleNamespace(function=Function(name=n, arguments=a)) for n, a in actions)
+            return response
         self.calls.extend(response.tool_calls)
         self.content = response.content
         return response
@@ -260,6 +274,8 @@ def summarize(rows, live):
     for metric, key in (("tool_selection", "tool_match"), ("argument_extraction", "arguments_match"),
                         ("semantic_arguments", "semantic_match")):
         metrics[metric] = rate([r[key] for r in rows if r["scorable"]]) if live else None
+    metrics["intent_classification"] = (rate([r["intent_match"] for r in rows if "intent_match" in r])
+                                        if live and any("intent_match" in r for r in rows) else None)
     return dict(mode="live" if live else "scripted", questions=len(rows), passed=sum(r["passed"] for r in rows),
                 metrics=metrics, plan_rejections=sum(r["plan_rejected"] for r in rows),
                 latency_ms=dict(mean=round(mean(durations), 2), median=round(median(durations), 2),
@@ -269,6 +285,11 @@ def summarize(rows, live):
 async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65, progress=False):
     if live and (not approved or not 1 <= limit <= 10):
         raise AssistantError("provider_budget")
+    mode = config.AI_ROUTING_MODE
+    if mode == "structured" and suite != "smoke":
+        raise AssistantError("provider_budget")
+    if live and mode == "structured" and (config.AI_PROVIDER != "groq" or config.AI_MODEL != "openai/gpt-oss-20b"):
+        raise AssistantError("provider_model")
     cases = cases_for(suite)[:limit]
     rows, sessions, usage = [], {}, Usage()
     if live and configuration_error(config):
@@ -282,7 +303,8 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
 
     hooks = {"response": [track_limits]} if live and config.AI_PROVIDER == "groq" else {}
     async with httpx.AsyncClient(trust_env=False, event_hooks=hooks) as client:
-        real = ChatProvider(config, client, usage=usage, budget=min(40, limit*MAX_ROUNDS)) if live else None
+        budget = limit if mode == "structured" else min(40, limit*MAX_ROUNDS)
+        real = ChatProvider(config, client, usage=usage, budget=budget) if live else None
         if real:
             await real.check_model()
         for index, case in enumerate(cases, 1):
@@ -290,7 +312,7 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
             request = ChatInput(message=case["question"], conversation_id=sessions.get(owner))
             saved = (conversation_store.saved_arguments(owner, request.conversation_id)
                      if live and request.conversation_id else {})
-            observed = Observed(real if live else script(case))
+            observed = Observed(real if live else script(case, mode))
             limits.clear()
             prior = (usage.requests, usage.reported, usage.total)
             events = []
@@ -309,8 +331,10 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
                         rejected_fields = exc.fields
             elapsed = round(1000 * (perf_counter() - started), 2)
             row = score(case, observed, answer, events, error)
-            row.update(case=index, ms=elapsed, scorable=bool(case.get("calls")))
+            row.update(case=index, ms=elapsed, scorable=bool(case.get("calls")), adapter_calls=observed.requests)
             if live:
+                if mode == "structured":
+                    row["intent_match"] = observed.intents == [name for name, _ in case["calls"]]
                 row["semantic_match"] = semantic_calls(case, observed, saved) and row["actual"] not in {
                     "invalid", "tool_error", "tool_denied", "tool_limit",
                 }
@@ -331,7 +355,8 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
                 break  # Never retry, including a rate-limit or authentication failure.
             if live and index < len(cases):
                 await asyncio.sleep(pause)
-    return dict(**summarize(rows, live), suite=suite, requested=len(cases), rows=rows,
+    return dict(**summarize(rows, live), suite=suite, requested=len(cases), rows=rows, routing_mode=mode,
+                adapter_calls=sum(r["adapter_calls"] for r in rows),
                 provider=config.AI_PROVIDER if live else "scripted", usage=usage.summary(config) if live else None)
 
 
@@ -339,23 +364,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--suite", choices=("archive", "smoke"))
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--routing-mode", choices=("native", "structured"))
     parser.add_argument("--approve-usage", action="store_true")
     parser.add_argument("--limit", type=int, choices=range(1, 11))
     parser.add_argument("--output-dir", type=Path, default=Path.home()/".agriprice"/"evaluations")
     flags = parser.parse_args()
     if flags.live != flags.approve_usage:
         parser.error("Live evaluation requires both --live and --approve-usage.")
-    suite = flags.suite or ("smoke" if flags.live else "archive")
+    config = get_settings()
+    if flags.routing_mode:
+        config = config.model_copy(update={"AI_ROUTING_MODE": flags.routing_mode})
+    suite = flags.suite or ("smoke" if flags.live or config.AI_ROUTING_MODE == "structured" else "archive")
+    if suite != "smoke" and config.AI_ROUTING_MODE == "structured":
+        parser.error("The archive includes native protocol tests. Use --suite smoke for structured routing.")
     limit = flags.limit or (1 if flags.live else 56)
     folder = flags.output_dir.resolve()
     if folder.is_relative_to(ROOT):
         parser.error("Choose an evaluation folder outside the repository.")
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        result = asyncio.run(evaluate(get_settings(), suite, limit, live=flags.live,
+        result = asyncio.run(evaluate(config, suite, limit, live=flags.live,
                                       approved=flags.approve_usage, progress=flags.live))
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-        file = folder / f"copilot-{result['mode']}-{suite}-{stamp}.json"
+        file = folder / f"copilot-{result['mode']}-{config.AI_ROUTING_MODE}-{suite}-{stamp}.json"
         file.write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(json.dumps({k:v for k,v in result.items() if k != "rows"}))
         print(file.name, "failed cases", [r["case"] for r in result["rows"] if not r["passed"]])

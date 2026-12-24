@@ -23,6 +23,7 @@ REGISTRY = {
 }
 
 AMOUNT_DESCRIPTIONS = {
+    "commission_pct": "Explicit commission percentage on both sales",
     "quantity_q": "Lot quantity in quintals",
     "storage_inr_per_q_month": "Monthly storage in INR per quintal",
     "storage_loss_pct": "Explicit storage loss percentage",

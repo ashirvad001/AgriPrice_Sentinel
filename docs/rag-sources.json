@@ -1,0 +1,121 @@
+[
+  {
+    "file": "registration.html",
+    "selector": "enam",
+    "source": {
+      "document_id": "registration",
+      "title": "eNAM Registration Guidelines",
+      "publisher": "National Agriculture Market (eNAM)",
+      "url": "https://enam.gov.in/resources/registration-guideline",
+      "published": null,
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-468629029bef",
+      "retrieved_at": "2026-12-24T19:45:55.169863Z",
+      "fingerprint": "468629029befeed4e123e278729c5987e308cebaaf35f822fcd7a72069f8fb44"
+    }
+  },
+  {
+    "file": "assaying.html",
+    "selector": "enam",
+    "source": {
+      "document_id": "assaying",
+      "title": "eNAM Assaying",
+      "publisher": "National Agriculture Market (eNAM)",
+      "url": "https://enam.gov.in/commodity/assaying",
+      "published": null,
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-d685399218cf",
+      "retrieved_at": "2026-12-24T19:45:55.797984Z",
+      "fingerprint": "d685399218cf52cabd8f3cc86344d05feecdc1cc675cb909c2af701119992f00"
+    }
+  },
+  {
+    "file": "traders.html",
+    "selector": "enam",
+    "source": {
+      "document_id": "traders",
+      "title": "eNAM Traders",
+      "publisher": "National Agriculture Market (eNAM)",
+      "url": "https://enam.gov.in/stakeholders-Involved/traders",
+      "published": null,
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-735b54d12cf1",
+      "retrieved_at": "2026-12-24T19:45:56.550122Z",
+      "fingerprint": "735b54d12cf1e5057f47d0836d6de7b4cdbbc6e55166f5a7aa7e6affe07d38f6"
+    }
+  },
+  {
+    "file": "markets.html",
+    "selector": "enam",
+    "source": {
+      "document_id": "markets",
+      "title": "FAQs of e-NAM",
+      "publisher": "National Agriculture Market (eNAM)",
+      "url": "https://enam.gov.in/resources/faqs-of-enam",
+      "published": null,
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-ac5d08824a46",
+      "retrieved_at": "2026-12-24T19:45:57.262237Z",
+      "fingerprint": "ac5d08824a4633f58f97d00e82e49af475e398243d15dfa11dd92b46b3013d2a"
+    }
+  },
+  {
+    "file": "storage.html",
+    "selector": "pib",
+    "source": {
+      "document_id": "storage",
+      "title": "Steps taken for Safe & Scientific Storage of Foodgrains",
+      "publisher": "Press Information Bureau, Government of India",
+      "url": "https://www.pib.gov.in/newsite/PrintRelease.aspx?lang=2&reg=48&relid=98335",
+      "published": "2013-08-19",
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-a6bab1175a5a",
+      "retrieved_at": "2026-12-24T19:45:57.852276Z",
+      "fingerprint": "a6bab1175a5a1e392aee80c04eb585579a531a4f79b031c88e6fd7c130a00423"
+    }
+  },
+  {
+    "file": "msp.html",
+    "selector": "pib",
+    "source": {
+      "document_id": "msp",
+      "title": "Selling of Agricultural Produce at MSP",
+      "publisher": "Press Information Bureau, Government of India",
+      "url": "https://www.pib.gov.in/newsite/PrintRelease.aspx?lang=2&reg=48&relid=186556",
+      "published": "2018-12-18",
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-69936706038a",
+      "retrieved_at": "2026-12-24T19:45:58.382174Z",
+      "fingerprint": "69936706038a3068a46c1a9f260556093c3731631742f9d3966bceb7d54cdedc"
+    }
+  },
+  {
+    "file": "kisan.html",
+    "selector": "pib-release",
+    "source": {
+      "document_id": "kisan",
+      "title": "Shri Narendra Singh Tomar launches PM Kisan Mobile App with Face Authentication Feature",
+      "publisher": "Press Information Bureau, Government of India",
+      "url": "https://www.pib.gov.in/PressReleaseIframePage.aspx?PRID=1934517&lang=1&reg=6",
+      "published": "2023-06-22",
+      "effective_from": null,
+      "effective_until": null,
+      "language": "en",
+      "version": "snapshot-76377e650e11",
+      "retrieved_at": "2026-12-24T19:45:58.945346Z",
+      "fingerprint": "76377e650e11a52eae63efb8e1d37e9d3cda770359c476708d6dbce08e2129fb"
+    }
+  }
+]

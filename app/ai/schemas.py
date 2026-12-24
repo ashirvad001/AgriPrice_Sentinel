@@ -87,6 +87,7 @@ class Compare(Lookup):
 
 class Calculate(Forecast):
     quantity_q: Quantity | None = None
+    commission_pct: Percent | None = None
     storage_inr_per_q_month: Amount | None = None
     storage_loss_pct: Percent | None = None
     now_transport_inr: Amount | None = None

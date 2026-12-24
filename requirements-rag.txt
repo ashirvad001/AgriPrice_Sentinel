@@ -1,0 +1,7 @@
+# Optional local document pipeline. Install alongside requirements.txt.
+beautifulsoup4==4.14.3
+pypdf==6.21.4
+onnxruntime==1.23.2
+tokenizers==0.22.2
+huggingface-hub==0.36.2
+psutil==7.2.2

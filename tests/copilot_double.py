@@ -21,12 +21,20 @@ class Script:
     def __init__(self, *steps):
         self.steps, self.seen = list(steps), []
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, *, output=None):
         self.seen.append((messages.copy(), tools))
         step = self.steps.pop(0)
         if isinstance(step, Exception):
             raise step
         return step
+
+
+def structured(intents, language="en", **fields):
+    """Test-only extraction fixture. No market results or response text."""
+    from app.ai.structured import Turn
+    body = dict.fromkeys(Turn.model_fields)
+    body.update(intents=intents, language=language, **fields)
+    return final(json.dumps(body, ensure_ascii=False))
 
 
 class BrowserProvider:

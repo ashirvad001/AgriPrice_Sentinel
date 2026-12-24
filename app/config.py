@@ -110,6 +110,14 @@ class Settings(BaseSettings):
     DECISION_REPLAY_BUNDLE: str | None = None  # Optional, pinned historical research package only
 
     AI_ENABLED: bool = False
+    AI_ROUTING_MODE: Literal["native", "structured"] = "native"
+    RAG_MODEL_DIR: str = "data/rag/e5"
+    RAG_INDEX_PATH: str = "data/rag/passages.sqlite3"
+    RAG_CHUNK_TOKENS: int = Field(default=480, ge=32, le=512)
+    RAG_OVERLAP: int = Field(default=80, ge=0, le=128)
+    RAG_TOP_K: int = Field(default=5, ge=1, le=20)
+    RAG_MIN_SCORE: float = Field(default=0.80, ge=0, le=1)
+    RAG_LEXICAL_MIN: float = Field(default=0.12, ge=0, le=1)
     AI_PROVIDER: Literal["groq", "openai"] = "groq"
     AI_MODEL: str = Field(default="", max_length=160)
     GROQ_API_KEY: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)

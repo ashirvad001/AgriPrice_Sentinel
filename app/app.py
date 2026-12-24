@@ -122,6 +122,7 @@ from app.api.routes_ws import router as ws_router
 from app.api.routes_mandi import router as mandi_router
 from app.api.routes_decisions import router as decisions_router
 from app.api.routes_assistant import router as assistant_router
+from app.api.routes_rag import router as rag_router
 
 app.include_router(auth_router)
 app.include_router(forecast_router)
@@ -133,6 +134,7 @@ app.include_router(ws_router)
 app.include_router(mandi_router)
 app.include_router(decisions_router)
 app.include_router(assistant_router)
+app.include_router(rag_router)
 
 
 @app.get("/", tags=["Health"], summary="API health check")

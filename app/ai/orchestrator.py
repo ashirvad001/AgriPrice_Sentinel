@@ -11,18 +11,66 @@ from .memory import sessions
 from .prompts import evidence, messages
 from .providers import Provider
 from .schemas import Answer, ChatInput, Result
+from .structured import INSTRUCTION, parse_turn, unsafe_instruction
 from .tools import REGISTRY, definitions_for, execute, parse_arguments
 
 log = logging.getLogger("agriai")
 MAX_ROUNDS = 4
 
 
+async def run_tool(db, settings, ctx, message, emit, used, name, raw):
+    if name not in REGISTRY:
+        raise AssistantError("tool_denied", 422)
+    emit("tool_started", {"tool": name})
+    started = monotonic()
+    try:
+        args = parse_arguments(name, raw)
+        signature = (name, args.model_dump_json(exclude_none=True))
+        if signature in used:
+            raise AssistantError("tool_limit", 422)
+        used.add(signature)
+        async with asyncio.timeout(min(15, settings.AI_REQUEST_TIMEOUT)):
+            candidate = deepcopy(ctx)
+            result = await execute(db, settings, candidate, name, args, message)
+            # Preserve a historical scenario after a failed same-market live lookup.
+            # Invalid or unverified financial edits must never become assumptions.
+            if result.status in ("ok", "expenses", "quantity", "ambiguous", "horizon", "window"):
+                ctx.selection, ctx.identity = candidate.selection, candidate.identity
+                ctx.history, ctx.inference_mode = candidate.history, candidate.inference_mode
+    except (ValueError, RecursionError):
+        result = Result(tool=name, status="invalid")
+    except (AssistantError, TimeoutError):
+        raise
+    except Exception:
+        result = Result(tool=name, status="tool_error")
+    finally:
+        # Release read transactions before waiting on provider I/O.
+        await db.rollback()
+    log.info("tool=%s status=%s elapsed_ms=%d", name, result.status, (monotonic()-started)*1000)
+    emit("tool_completed", {"tool": name, "status": result.status})
+    return result
+
+
 async def plan(provider: Provider, db, settings, ctx, message, emit):
     if UNSUPPORTED.search(message):
         return '{"sections":["unavailable"]}', []
     thread = messages(ctx, message)
-    definitions = definitions_for(ctx, message)
     results, used, ids = [], set(), set()
+    if settings.AI_ROUTING_MODE == "structured":
+        if unsafe_instruction(message):
+            return '{"sections":["unavailable"]}', []
+        thread[0]["content"] = INSTRUCTION
+        reply = await provider.complete(thread, [], output="intent")
+        _, actions, content = parse_turn(reply)
+        if len(actions) > settings.AI_MAX_TOOL_CALLS:
+            raise AssistantError("tool_limit", 422)
+        for name, raw in actions:
+            result = await run_tool(db, settings, ctx, message, emit, used, name, raw)
+            results.append(result)
+            if result.status != "ok":
+                break
+        return content, results
+    definitions = definitions_for(ctx, message)
     for iteration in range(MAX_ROUNDS):
         available = len(results) < settings.AI_MAX_TOOL_CALLS and iteration < MAX_ROUNDS - 1
         # Groq strict schemas cannot be combined with tools. Keep tools open for compound questions.
@@ -51,33 +99,7 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
             if call.id in ids:
                 raise AssistantError("tool_limit", 422)
             ids.add(call.id)
-            emit("tool_started", {"tool": name})
-            started = monotonic()
-            try:
-                args = parse_arguments(name, call.function.arguments)
-                signature = (name, args.model_dump_json(exclude_none=True))
-                if signature in used:
-                    raise AssistantError("tool_limit", 422)
-                used.add(signature)
-                async with asyncio.timeout(min(15, settings.AI_REQUEST_TIMEOUT)):
-                    candidate = deepcopy(ctx)
-                    result = await execute(db, settings, candidate, name, args, message)
-                    # Preserve a historical scenario after a failed same-market live lookup.
-                    # Invalid or unverified financial edits must never become assumptions.
-                    if result.status in ("ok", "expenses", "quantity", "ambiguous", "horizon", "window"):
-                        ctx.selection, ctx.identity = candidate.selection, candidate.identity
-                        ctx.history, ctx.inference_mode = candidate.history, candidate.inference_mode
-            except (ValueError, RecursionError):
-                result = Result(tool=name, status="invalid")
-            except (AssistantError, TimeoutError):
-                raise
-            except Exception:
-                result = Result(tool=name, status="tool_error")
-            finally:
-                # Release read transactions before waiting on provider I/O.
-                await db.rollback()
-            log.info("tool=%s status=%s elapsed_ms=%d", name, result.status, (monotonic()-started)*1000)
-            emit("tool_completed", {"tool": name, "status": result.status})
+            result = await run_tool(db, settings, ctx, message, emit, used, name, call.function.arguments)
             results.append(result)
             thread.append({"role": "tool", "tool_call_id": call.id, "content": evidence(result)})
     raise AssistantError("tool_limit", 422)
@@ -106,7 +128,14 @@ async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit
                     # discard the last verified scenario.
                     ctx = deepcopy(entry.context)
                     ctx.language = language(request, ctx.language)
-                text, invalid = render(ctx.language, content, results)
+                clarification = "market"
+                if settings.AI_ROUTING_MODE == "structured" and ctx.selection and not results:
+                    prior = ctx.history[-1].split("/")[-1] if ctx.history else ""
+                    if re.search(r"\b(expenses?|transport|storage|commission|loss)\b|खर्च|ढुलाई", request.message, re.I):
+                        clarification = "expenses"
+                    elif prior in {"quantity", "expenses", "horizon", "date"}:
+                        clarification = prior
+                text, invalid = render(ctx.language, content, results, clarification=clarification)
                 if invalid:
                     log.info("grounding_rejected")
                 answer = Answer(conversation_id=key, language=ctx.language, text=text, results=results)

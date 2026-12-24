@@ -40,7 +40,7 @@ class Reply(BaseModel):
 
 
 class Provider(Protocol):
-    async def complete(self, messages: list[dict], tools: list[dict]) -> Reply: ...
+    async def complete(self, messages: list[dict], tools: list[dict], *, output: str | None = None) -> Reply: ...
 
 
 def credential(settings: Settings):
@@ -154,7 +154,12 @@ class ChatProvider:
                     max_completion_tokens=min(limit or s.AI_MAX_OUTPUT_TOKENS, s.AI_MAX_OUTPUT_TOKENS))
         if self.groq_oss:
             body.update(reasoning_effort="low", include_reasoning=False)
-        if tools:
+        if output == "intent":
+            if tools or not self.groq_oss or s.AI_MODEL != GROQ_MODEL:
+                raise AssistantError("provider_structured", 502)
+            from ..structured import intent_format
+            body.update(stream=False, response_format=intent_format())
+        elif tools:
             body.update(tools=tools, tool_choice="auto")
             if self.groq_oss:
                 body["parallel_tool_calls"] = False

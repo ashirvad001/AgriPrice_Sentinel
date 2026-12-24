@@ -70,6 +70,7 @@ mlflow.db
 
 # Datasets and Models
 data/raw/
+data/rag/
 data/processed/
 data/models/
 data/xgboost-bundle/
