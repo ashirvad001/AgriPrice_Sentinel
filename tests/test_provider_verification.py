@@ -15,11 +15,11 @@ from app.ai.prompts import messages
 from app.ai.providers import ChatProvider, configuration_error
 from app.ai.providers.diagnostics import GROQ_MODEL, Health
 from app.ai.schemas import Selection, Simulate
-from app.ai.tools import DEFINITIONS, REGISTRY
+from app.ai.tools import DEFINITIONS, REGISTRY, definitions_for, parse_arguments
 from app.config import get_settings
 from scripts.verify_ai_provider import verify
 from tests.copilot_double import calls, final
-from tests.evaluate_copilot import cases_for, compare_calls, evaluate, groq_limits, mismatched_fields
+from tests.evaluate_copilot import cases_for, compare_calls, evaluate, groq_limits, mismatched_fields, semantic_calls
 
 
 @pytest.fixture
@@ -226,11 +226,129 @@ def test_tool_schemas_use_unambiguous_optional_types_and_preserve_cost_checks():
             Simulate.model_validate(rejected)
 
 
+@pytest.mark.parametrize("raw", [
+    "{", "[]", '{"quantity_q":20,"quantity_q":25}', '{"quantity_q":null}',
+    '{"quantity_q":true}', '{"storage_inr_per_q_month":5.123}', '{"future_transport_inr":"₹50"}',
+    '{"zero_other_costs":"yes"}', '{"future_transport_inr":NaN}', '{"horizon_days":"30"}',
+    '{"origin":"tomorrow"}', '{"arbitrary":1}',
+])
+def test_invalid_tool_arguments(raw):
+    with pytest.raises(ValueError):
+        parse_arguments("simulate_selling_options", raw)
+
+
+def test_semantic_scoring_checks_prior_snapshot_without_relaxing_strict():
+    forecast, proceeds = cases_for("smoke")[1:3]
+    saved = dict(crop="Wheat", mandi="Agra", district="Agra", state="Uttar Pradesh",
+                 origin="2025-04-01", grade="FAQ", variety="Dara", mode="historical")
+    for case in (forecast, proceeds):
+        (name, args), = case["calls"]
+        fields = dict(saved, crop="गेहूं", mandi="  agra  ", **args)
+        observed = SimpleNamespace(calls=calls((name, fields)).tool_calls)
+        assert compare_calls(case, observed) == (True, False)
+        assert semantic_calls(case, observed, saved)
+        assert not semantic_calls(case, observed, {})
+        for k, v in (("mandi", "Ajuha"), ("origin", "2025-04-02"), ("mode", "live"), ("extra", 9)):
+            wrong = SimpleNamespace(calls=calls((name, {**fields, k:v})).tool_calls)
+            assert not semantic_calls(case, wrong, saved)
+        missing = SimpleNamespace(calls=calls((name, saved)).tool_calls)
+        assert not semantic_calls(case, missing, saved)
+        saved["horizon_days"] = 30
+
+
+def test_explicit_costs_and_follow_up_contract():
+    name = "simulate_selling_options"
+    sel = Selection(series_id="a"*64, origin="2025-04-01", horizon_days=30, quantity_q=20)
+    ctx = Context(selection=sel)
+    text = "Storage ₹50 per quintal per month, future transportation ₹500, zero other costs and losses."
+    offer = definitions_for(ctx, text)
+    assert {d["function"]["name"] for d in offer} == REGISTRY.keys()
+    fn, = (f["function"] for f in offer if f["function"]["name"] == name)
+    props = fn["parameters"]["properties"]
+    assert "origin" not in props and "mandi" not in props
+    assert definitions_for(ctx, "Wheat Agra storage ₹100") is DEFINITIONS
+    with pytest.raises(Need):
+        scenario(sel.model_copy(), Simulate(), "What are the proceeds?", False)
+    with pytest.raises(Need):
+        scenario(sel.model_copy(), Simulate(storage_inr_per_q_month=50, future_transport_inr=500),
+                 "Storage ₹50 per quintal per month, future transportation ₹500", False)
+    args = parse_arguments(name, '{"storage_inr_per_q_month":50.00,"future_transport_inr":500,"zero_other_costs":true}')
+    result = scenario(sel.model_copy(), args, text, False)
+    assert result.storage_inr_per_q_month == 50 and result.future.transport_inr == 500
+    assert result.now.transport_inr == result.storage_loss_pct == 0
+    for bad in ("per week", "per kg", "per lot", "per day"):
+        with pytest.raises(Need):
+            scenario(sel.model_copy(), args, text.replace("per quintal per month", bad), False)
+    with pytest.raises(Need):
+        scenario(sel.model_copy(), args, text.replace("₹500", "₹500 per quintal"), False)
+    zero = Simulate(storage_inr_per_q_month=0, future_transport_inr=0, zero_other_costs=True)
+    result = scenario(sel.model_copy(), zero, "Storage 0, future transport 0, no other costs and loss", False)
+    assert result.storage_inr_per_q_month == result.future.transport_inr == 0
+
+
+def test_transport_survives_separate_zero_confirmation_without_defaulting_missing_costs():
+    selection = Selection(series_id="a"*64, origin="2025-04-01", horizon_days=30, quantity_q=20)
+    args = Simulate(storage_inr_per_q_month=50, future_transport_inr=500)
+    with pytest.raises(Need) as pending:
+        scenario(selection, args, "Storage 50, future transportation 500", False)
+    assert pending.value.reason == "expenses"
+    assert selection.now is selection.future is selection.storage_loss_pct is None
+    assert "_pending_transport" not in selection.model_dump()
+    assert "500" not in selection.model_dump_json()
+    ctx = Context(selection=selection.model_copy(deep=True))
+    assert ctx.saved_arguments()["future_transport_inr"] == 500
+    assert "500" not in str(messages(ctx, "What is missing?"))
+    with pytest.raises(Need):
+        scenario(ctx.selection, Simulate(future_transport_inr=0, zero_other_costs=True),
+                 "Zero other costs and losses.", False)
+    updated = scenario(ctx.selection, Simulate(zero_other_costs=True), "Zero other costs and losses.", False)
+    assert updated.future.transport_inr == 500 and updated.now.transport_inr == 0
+    assert updated.storage_inr_per_q_month == 50 and updated.storage_loss_pct == 0
+    assert not ctx.selection._pending_transport
+    ctx.reset()
+    assert not ctx.saved_arguments()
+
+
 def test_live_report_only_keeps_numeric_quota_counters():
     headers = httpx.Headers({"X-RateLimit-Limit-Tokens": "8000", "x-ratelimit-remaining-requests": "0",
                              "x-ratelimit-remaining-tokens": "invalid", "x-ratelimit-limit-requests": "-1",
                              "x-ratelimit-untrusted": "private", "Set-Cookie": "private"})
     assert groq_limits(headers) == {"limit-tokens": 8000, "remaining-requests": 0}
+
+
+async def test_duration_only_forecast_contract_and_redacted_schema_failure(config):
+    from app.ai.providers.diagnostics import ToolCallRejected
+    context = Context(identity={"crop":"Wheat", "mandi":"Agra"},
+                      selection=Selection(series_id="a"*64, origin="2025-04-01"))
+    query = cases_for("smoke")[1]["question"]
+    options = definitions_for(context, query)
+    assert {d["function"]["name"] for d in options} == REGISTRY.keys()
+    assert definitions_for(context, "Forecast for wheat in Ajuha on 2025-04-01") is DEFINITIONS
+    attempts = []
+
+    def reject_forecast(request):
+        body = json.loads(request.content)
+        attempts.append(request.method)
+        fn, = (d["function"] for d in body["tools"] if d["function"]["name"] == "get_price_forecast")
+        params = fn["parameters"]
+        assert set(params["properties"]) == {"horizon_days"} and params["required"] == ["horizon_days"]
+        assert params["properties"]["horizon_days"]["type"] == "integer"
+        assert params["properties"]["horizon_days"]["enum"] == [30, 60, 90]
+        assert not params["additionalProperties"]
+        assert body["parallel_tool_calls"] is False and "response_format" not in body
+        return httpx.Response(400, json={"error": {
+            "code":"tool_use_failed", "message":"did not match schema /horizon_days: private /unknown: value",
+            "failed_generation":"private-data",
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reject_forecast)) as client:
+        with pytest.raises(ToolCallRejected) as failure:
+            await ChatProvider(config, client).complete(messages(context, query), options)
+    assert attempts == ["POST"]
+    assert failure.value.fields == ["horizon_days"] and failure.value.category == "argument_schema"
+    assert "private" not in str(vars(failure.value))
+    assert "crop" in next(d["function"] for d in DEFINITIONS
+                          if d["function"]["name"] == "get_price_forecast")["parameters"]["properties"]
 
 
 async def test_tool_rejection_discards_attempted_arguments_and_does_not_retry(config, monkeypatch, capsys):

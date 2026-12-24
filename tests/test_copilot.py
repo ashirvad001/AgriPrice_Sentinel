@@ -285,6 +285,80 @@ async def test_explicit_inputs_cannot_be_ignored(database, config):
     assert answer.results[0].status == "invalid" and answer.results[0].card is None
 
 
+@pytest.mark.parametrize("message,args,status", [
+    ("That price again", {"crop":"गेहूं", "mandi":"आगरा", "origin":"2025-04-01"}, "ok"),
+    ("Switch to Ajuha", AGRA, "invalid"),
+    ("Price in Akola", AGRA, "market"),
+    ("Switch to wheat at Akola", {"crop":"wheat"}, "market"),
+    ("Rice in Agra", AGRA, "invalid"),
+    ("What about that market?", {"mandi":"Ajuha"}, "invalid"),
+    ("That day", {"origin":"2025-04-02"}, "date"),
+    ("2025-04-02 instead", {"origin":"2025-04-01"}, "date"),
+    ("Historical price", {"mode":"live"}, "invalid"),
+    ("Today's price", {"mode":"historical"}, "live_missing"),
+])
+async def test_memory_reconciliation(database, config, memory, message, args, status):
+    first = await chat(ChatInput(message="Agra wheat on 2025-04-01"), 1, database, config,
+                       Script(calls((PRICE, dict(AGRA, origin="2025-04-01"))), final()))
+    key = first.conversation_id
+    before = memory.saved_arguments(1, key)
+    result = await chat(ChatInput(message=message, conversation_id=key), 1, database, config,
+                        Script(calls((PRICE, args)), final()))
+    assert result.results[0].status == status
+    assert bool(result.results[0].card) == (status == "ok")
+    assert memory.saved_arguments(1, key) == before
+    with pytest.raises(AssistantError, match="session_expired"):
+        memory.saved_arguments(2, key)
+
+
+async def test_explicit_change_resets_market_costs_and_accepts_new_commodity(database, config, memory):
+    rice = observation(dict(crop="Rice", market="Ajuha", state="UP", district="Ajuha",
+                            variety="Dara", grade="FAQ", arrival_date="2025-04-01",
+                            min_price=10, max_price=50, modal_price=20), source=HISTORY)
+    database.add(RawPrice(**rice))
+    await database.commit()
+    first = await chat(ChatInput(message="Agra wheat 2025-04-01 30 days 20 q"),
+                       1, database, config, Script(calls(("simulate_selling_options", dict(
+                           AGRA, origin="2025-04-01", horizon_days=30, quantity_q=20))), final()))
+    key = first.conversation_id
+    assert memory.saved_arguments(1, key)["quantity_q"] == 20
+    reply = await chat(ChatInput(message="Rice in Ajuha", conversation_id=key), 1, database, config,
+                       Script(calls((PRICE, {"crop":"rice", "mandi":"ajuha"})), final()))
+    assert reply.results[0].card.crop == "Rice"
+    assert reply.results[0].card.mandi == "Ajuha"
+    assert "quantity_q" not in memory.saved_arguments(1, key)
+
+
+async def test_expense_turn_uses_one_action_and_rolls_back_conflicts(database, config, memory):
+    tool = "calculate_break_even_price"
+    first = await chat(ChatInput(message="Agra wheat 2025-04-01 30 days 20 q"),
+                       1, database, config, Script(calls((tool, dict(
+                           AGRA, origin="2025-04-01", horizon_days=30, quantity_q=20))), final()))
+    key = first.conversation_id
+    assert first.results[0].status == "expenses"
+    text = "Storage ₹50 per quintal per month, future transportation ₹500, zero other costs and losses."
+    arguments = {"storage_inr_per_q_month":50, "future_transport_inr":500, "zero_other_costs":True}
+    provider = Script(calls((tool, arguments)), final())
+    reply = await chat(ChatInput(message=text, conversation_id=key), 1, database, config, provider)
+    assert reply.results[0].status == "ok"
+    before = memory.saved_arguments(1, key)
+    assert before["storage_inr_per_q_month"] == 50 and before["future_transport_inr"] == 500
+    for question, edit in [("Storage increases to 100", {"storage_inr_per_q_month":50}),
+                           ("Future transportation is 650", {"future_transport_inr":500}),
+                           ("Use 60 days", {"horizon_days":30}),
+                           ("Calculate again", {"quantity_q":200}),
+                           ("Storage is 100 per kg", {"storage_inr_per_q_month":100})]:
+        response = await chat(ChatInput(message=question, conversation_id=key), 1, database, config,
+                              Script(calls((tool, edit)), final()))
+        assert response.results[0].status in {"invalid", "horizon", "quantity"}
+        assert not response.results[0].card and memory.saved_arguments(1, key) == before
+    edit = {"storage_inr_per_q_month":100, "quantity_q":20, "future_transport_inr":500}
+    result = await chat(ChatInput(message="Storage increases to ₹100 per quintal", conversation_id=key),
+                        1, database, config, Script(calls((tool, edit)), final()))
+    assert result.results[0].status == "ok"
+    assert memory.saved_arguments(1, key) == {**before, "storage_inr_per_q_month":100}
+
+
 async def test_real_http_contract_through_orchestration(config, database):
     config.AI_ENABLED, config.AI_MODEL, config.GROQ_API_KEY = True, "unit", SecretStr("unit")
     def handle(request):

@@ -17,27 +17,55 @@ ZERO_CONFIRM = re.compile(
     r"|बाकी खर्च और नुकसान शून्य", re.I)
 
 
+NUMBER = r"(?<![-\d.])(\d+(?:\.\d+)?)(?!\d|\.\d)"
+JOIN = r"(?:\s*(?:is|of|to|at|per lot|increases to|expense|cost|=|:|₹|inr|rs\.?)){0,4}\s*"
+STORAGE = r"storage|भंडारण|bhandaran"
+TRANSPORT = {"now": r"now transport|origin transport|पहली ढुलाई",
+             "future": r"future transport|later transport|बाद की ढुलाई"}
+
+
+def amounts(text, label, reverse=False):
+    pattern = rf"{NUMBER}\s*(?:{label})" if reverse else rf"(?:{label}){JOIN}{NUMBER}"
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    return [Decimal(value) for value in re.findall(pattern, text, re.I)]
+
+
 def amount_in(text, label, amount, reverse=False):
-    number = r"(?<![-\d.])(\d+(?:\.\d+)?)(?![\d.])"
-    join = r"(?:\s*(?:is|of|to|at|per lot|increases to|expense|cost|=|:|₹|rs\.?)){0,4}\s*"
-    pattern = f"{number}\\s*{label}" if reverse else f"(?:{label}){join}{number}"
-    values = re.findall(pattern, text.replace(",", ""), re.I)
-    return len(values) == 1 and Decimal(values[0]) == amount
+    return amounts(text, label, reverse) == [amount]
+
+
+def validate_units(text):
+    # No implicit currency, weight or time conversions. Bare amounts use the
+    # units from the clarification question and the labeled dashboard fields.
+    if re.search(r"[$€£]|\b(?:usd|eur|dollars?|kg|kilograms?|tons?|tonnes?|bags?|quintals? per day)\b", text, re.I):
+        raise Need("invalid")
+    if amounts(text, "commission|loading|unloading|tax|insurance|other expenses|other costs"):
+        raise Need("expenses")
+    for part in re.split(r"[,;]|\band\b|और", text, flags=re.I):
+        if re.search(STORAGE, part, re.I) and re.search(
+                r"(?:per\s+|/)\s*(?!q\b|quintals?\b|month\b|क्विंटल|माह)\w+|\b(?:daily|weekly|yearly|annually)\b", part, re.I):
+            raise Need("invalid")
+        if re.search(r"transport|ढुलाई", part, re.I) and re.search(
+                r"(?:per\s+|/)\s*(?!lot\b)\w+", part, re.I):
+            raise Need("invalid")
+        if re.search(r"storage|transport", part, re.I) and re.search(r"(?<!\d)-\s*₹?\s*\d", part):
+            raise Need("invalid")
 
 
 def validated_inputs(sel, a, text):
-    explicit = re.search(r"\d\s*(?:q\b|quintals?\b|क्विंटल)", text, re.I)
-    if explicit and a.quantity_q is None:
+    validate_units(text)
+    supplied = set(amounts(text, r"quintals?\b|q\b|क्विंटल", True) + amounts(text, "quantity|मात्रा"))
+    if supplied and supplied != {a.quantity_q}:
         raise Need("quantity")
-    if a.quantity_q is not None and (explicit or a.quantity_q != sel.quantity_q):
-        if not (amount_in(text, r"(?:quintals?\b|q\b|क्विंटल)", a.quantity_q, True)
-                or amount_in(text, "quantity|मात्रा", a.quantity_q)):
-            raise Need("quantity")
+    if a.quantity_q is not None and not supplied and a.quantity_q != sel.quantity_q:
+        raise Need("quantity")
+    if a.zero_other_costs and (not ZERO_CONFIRM.search(text) or
+            re.search(r"\b(?:not|never|don't)\s+(?:assume\s+)?(?:zero|no|0)\b", text, re.I)):
+        raise Need("expenses")
+    if supplied:
         sel.quantity_q = a.quantity_q
     if not sel.quantity_q:
         raise Need("quantity")
-    if a.zero_other_costs and not ZERO_CONFIRM.search(text):
-        raise Need("expenses")
 
 
 def charges(transport):
@@ -50,33 +78,39 @@ def scenario(sel, a, text, manual):
     if not sel.horizon_days:
         raise Need("horizon")
     for key, label in [
-        ("storage_inr_per_q_month", "storage|भंडारण|bhandaran"),
+        ("storage_inr_per_q_month", STORAGE),
         ("storage_loss_pct", "loss|नुकसान"),
         ("hypothetical_price", "what if|hypothetical price|assume|assumed price|future price|मान लें|maan lo"),
     ]:
         value = getattr(a, key, None)
-        if value is None and re.search(rf"(?:{label})\s*(?:increases to|is|to|at|of|:|=)?\s*₹?\s*\d", text, re.I):
+        supplied = amounts(text, label)
+        if supplied and supplied != [value]:
             raise Need("invalid")
-        if value is not None and value != getattr(sel, key):
-            if not amount_in(text, label, value) and not (a.zero_other_costs and value == 0 and key == "storage_loss_pct"):
+        if value is not None and not supplied and value != getattr(sel, key):
+            if not (a.zero_other_costs and value == 0 and key == "storage_loss_pct"
+                    and sel.storage_loss_pct is None):
                 raise Need("invalid")
+        if value is not None:
             setattr(sel, key, value)
-    for key, label in [("now", "now transport|origin transport|पहली ढुलाई"),
-                       ("future", "future transport|later transport|बाद की ढुलाई")]:
+    if len(amounts(text, r"\btransport")) > sum(len(amounts(text, label)) for label in TRANSPORT.values()):
+        raise Need("expenses")
+    for key, label in TRANSPORT.items():
         value = getattr(a, key + "_transport_inr")
         previous = getattr(sel, key)
-        if value is not None and (not previous or value != previous.transport_inr):
-            if not (amount_in(text, label, value) or (a.zero_other_costs and value == 0)) or not (previous or a.zero_other_costs):
-                raise Need("expenses")
-            setattr(sel, key, previous.model_copy(update={"transport_inr": value}) if previous else charges(value))
-    if re.search(r"\btransport\s*(?:is|to|at|:|=)?\s*₹?\s*\d", text, re.I) and not any(
-            value is not None and amount_in(text, label, value) for value, label in (
-                (a.future_transport_inr, "future transport|later transport"),
-                (a.now_transport_inr, "now transport|origin transport"))):
-        raise Need("expenses")
+        saved = previous.transport_inr if previous else sel._pending_transport.get(key)
+        supplied = amounts(text, label)
+        if supplied and supplied != [value]:
+            raise Need("invalid")
+        if value is not None and value != saved:
+            if not supplied and not (a.zero_other_costs and value == 0 and saved is None):
+                raise Need("invalid")
+            if previous:
+                setattr(sel, key, previous.model_copy(update={"transport_inr": value}))
+            else:
+                sel._pending_transport[key] = value
     if a.zero_other_costs:
-        sel.now = sel.now or charges(0)
-        sel.future = sel.future or charges(0)
+        sel.now = sel.now or charges(sel._pending_transport.pop("now", 0))
+        sel.future = sel.future or charges(sel._pending_transport.pop("future", 0))
         if sel.storage_loss_pct is None:
             sel.storage_loss_pct = Decimal(0)
         if sel.storage_inr_per_q_month is None:
@@ -137,6 +171,9 @@ async def calculate(db, m, sel, a, text, settings, t, threshold):
 
 async def compare(db, m, sel, a, text, t):
     validated_inputs(sel, a, text)
+    if (a.transport_inr is not None or a.other_transport_inr is not None or
+            amounts(text, "transport")) and not (a.other_mandi and a.zero_other_costs):
+        raise Need("expenses")
     request = Comparison(series_id=m.series_id, origin=sel.origin, quantity_q=sel.quantity_q,
                          mode=sel.mode, offset=sel.offset, quotes=sel.quotes)
     ranking = await service.compare_mandis(db, request)

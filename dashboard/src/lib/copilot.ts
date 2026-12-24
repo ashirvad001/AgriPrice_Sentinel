@@ -33,7 +33,7 @@ export const problems: Record<string,string> = {
   provider_model:"The configured model is unavailable.",
   provider_failed:"Provider unavailable. Please retry later.",
   provider_schema:"The provider rejected the tool definitions.",
-  provider_function:"The provider returned an invalid tool call.",
+  provider_function:"I couldn’t verify the tool request. Your saved inputs are unchanged. Try one change at a time and include units for costs.",
   provider_structured:"The response format was unsupported.",
   provider_invalid:"The provider response could not be verified.",
   provider_incomplete:"The provider stopped before finishing the response.",

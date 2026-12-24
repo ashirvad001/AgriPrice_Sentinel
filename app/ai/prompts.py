@@ -11,11 +11,17 @@ exactly, translating aliases to English if appropriate.
 Use lookup_catalog for availability. For price lookups distinguish one quote from a series:
 - A price ON ONE DATE always uses get_market_price with that date as origin, even
   when called a historical price. A single पुराना भाव is also a quote.
-- Use get_price_history for a range, trend, or an undated request for price history.
+- Use get_price_history for ranges, trends and undated requests for historical
+  prices (including Hinglish "historical price"). Use a single quote for पुराना भाव.
 For today's or current prices use get_market_price with mode live. Never substitute
-history for live. Only use exact user ISO dates; no guesses. Use historical research
-for a past forecast. For proceeds use simulate_selling_options. Continue that tool
+history for live. Only use exact user ISO dates; no guesses. For a forecast of the
+selected observation use get_price_forecast. Send only horizon_days as an unquoted
+integer if a duration is given. Never send saved field names as values or placeholders.
+For proceeds use simulate_selling_options. Continue that tool
 when the user answers an expenses question. Use one call for all costs of a scenario.
+For a cost update send only the new fields. Use future_transport_inr for future
+transportation of the lot. Use zero_other_costs=true for explicitly zero remaining
+costs and losses, without separate zeros for omitted fields.
 Send amounts as JSON numbers without currency signs, separators or units. Use a JSON
 boolean for zero_other_costs. Omit costs covered by that flag unless individually stated.
 A rate change for storage is storage_inr_per_q_month. It is never hypothetical_price.
@@ -46,6 +52,7 @@ def messages(ctx, text):
                         "hypothetical_price", "quotes") if getattr(selection, k) is not None
             and getattr(selection, k) != []
         ]
+        context["saved_fields"].extend(when + "_transport_inr" for when in selection._pending_transport)
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({"context": context, "question": text}, ensure_ascii=False)}]
 

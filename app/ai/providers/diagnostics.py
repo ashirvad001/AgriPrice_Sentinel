@@ -1,8 +1,10 @@
 """Fixed public diagnostics. Neither provider error bodies nor auth details leave the adapter."""
 from dataclasses import dataclass
+import re
 import time
 
 from ..exceptions import AssistantError
+from ..schemas import Compare, History, Simulate
 
 GROQ_MODEL = "openai/gpt-oss-20b"
 MESSAGES = {
@@ -15,7 +17,7 @@ MESSAGES = {
     "provider_quota": "Insufficient quota or billing allowance.",
     "provider_limited": "Rate limit reached. Wait for the provider limit to reset.",
     "provider_schema": "Provider rejected the function schema.",
-    "provider_function": "Function call missing, malformed or unexpected.",
+    "provider_function": "The tool request could not be verified. Try one change at a time with explicit units.",
     "provider_structured": "Invalid or unsupported structured response.",
     "provider_incomplete": "Incomplete reply. Check the output token budget.",
     "provider_invalid": "Unexpected provider response format.",
@@ -34,6 +36,10 @@ class ToolCallRejected(AssistantError):
         failed = error.get("failed_generation")
         reason = failed.get("reason", "") if isinstance(failed, dict) else ""
         hint = f"{error.get('message', '')} {reason}".lower()
+        # Keep only schema-defined field names from validation paths, never
+        # attempted values, model prose or the provider's failed generation.
+        known = set(Compare.model_fields) | set(History.model_fields) | set(Simulate.model_fields)
+        self.fields = sorted(known.intersection(re.findall(r"/([a-z_]+)(?=:|\s|$)", hint)))
         self.category = "unspecified"
         for category, patterns in (
             ("invalid_json", ("not valid json", "invalid json", "malformed json")),

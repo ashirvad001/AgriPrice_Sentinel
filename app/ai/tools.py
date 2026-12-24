@@ -1,11 +1,14 @@
 """Closed function registry. Provider names and arguments are never dispatched dynamically."""
+from decimal import Decimal
 from functools import partial
+import json
+import re
 
 from fastapi import HTTPException
 
 from app.services.point_candidate import FeatureError, BundleError
 from .calculations import calculate, compare
-from .grounding import CURRENT, tr
+from .grounding import CROPS, CURRENT, MARKETS, mentioned, tr
 from .markets import Need, card, field, forecast, history, price, resolve
 from .schemas import Calculate, Compare, Forecast, History, Lookup, Result, Simulate
 
@@ -51,6 +54,61 @@ def definition(name, schema, description):
 
 
 DEFINITIONS = [definition(name, *entry) for name, entry in REGISTRY.items()]
+
+
+def definitions_for(ctx, text):
+    """Offer a smaller parameter set on clear follow-ups, keeping all tools selectable."""
+    sel = ctx.selection
+    if (not sel or re.search(r"\b(mandi|market|state|district|variety|grade|switch|in|at|on|from|to a)\b|\d{4}-", text, re.I)
+            or any(mentioned(name, text) for name in (*CROPS, *MARKETS))):
+        return DEFINITIONS
+    days = re.search(r"\b\d+[ -]?days?\b", text, re.I)
+    forecast = (sel.mode == "historical" and sel.origin and
+                re.search(r"\b(forecast|prediction|estimate)\b", text, re.I) and
+                re.search(r"\b(that|this|same|previous|selected|it)\b", text, re.I))
+    expense = (sel.quantity_q and sel.horizon_days and not days and
+               re.search(r"\b(storage|transportation|transport|expenses|costs|losses)\b", text, re.I))
+    if not (forecast or expense):
+        return DEFINITIONS
+    choices = []
+    for tool in DEFINITIONS:
+        fn = tool["function"]
+        params = fn["parameters"]
+        if forecast and fn["name"] == "get_price_forecast":
+            # Source, date and identity are already bound by the server. No
+            # optional placeholder values belong in a duration-only request.
+            horizon = {**params["properties"]["horizon_days"], "description": "Whole days as a JSON integer"}
+            params = {**params, "properties": {"horizon_days": horizon}}
+            if days:
+                params["required"] = ["horizon_days"]
+            tool = {**tool, "function": {**fn, "parameters": params}}
+        elif expense and fn["name"] in ("simulate_selling_options", "calculate_break_even_price"):
+            fields = {k: v for k, v in params["properties"].items()
+                      if k in AMOUNT_DESCRIPTIONS or k == "zero_other_costs"}
+            tool = {**tool, "function": {**fn, "parameters": {**params, "properties": fields}}}
+        choices.append(tool)
+    return choices
+
+
+def parse_arguments(name, raw):
+    """Reject duplicate keys and type coercions before validating the domain contract."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate argument")
+        return obj
+
+    fields = json.loads(raw, object_pairs_hook=unique, parse_float=Decimal)
+    if not isinstance(fields, dict):
+        raise ValueError("Expected an argument object")
+    for key, value in fields.items():
+        if value is None or (key in AMOUNT_DESCRIPTIONS and type(value) not in (int, Decimal)):
+            raise ValueError("Invalid argument type")
+        if key == "horizon_days" and type(value) is not int:
+            raise ValueError("Invalid horizon")
+        if key in {"origin", "start"} and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)):
+            raise ValueError("Invalid date")
+    return REGISTRY[name][0].model_validate(fields)
 
 
 async def execute(db, settings, ctx, name, args, message) -> Result:

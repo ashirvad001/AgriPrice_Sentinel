@@ -1,9 +1,10 @@
 """Closed contracts for dashboard selections, provider calls and evidence cards."""
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, StringConstraints, model_validator
 
 from app.ml.scenarios import (
     Amount, Contract, Costs, Horizon, Mode, Percent, Quantity, Quote, SeriesID,
@@ -21,6 +22,9 @@ Reason = Literal["ok", "market", "ambiguous", "date", "horizon", "expenses", "qu
 
 class Selection(Contract):
     """Identifiers and explicit user assumptions only. Prices always come from tools."""
+    # A transport amount alone is not a fully specified Costs object. It must
+    # survive a clarification without defaulting other charges to zero.
+    _pending_transport: dict[str, Decimal] = PrivateAttr(default_factory=dict)
     series_id: SeriesID
     origin: date | None = None
     mode: Mode = "historical"
@@ -78,7 +82,7 @@ class Compare(Lookup):
     other_mandi: Name | None = None
     transport_inr: Amount | None = None
     other_transport_inr: Amount | None = None
-    zero_other_costs: bool = False
+    zero_other_costs: StrictBool = False
 
 
 class Calculate(Forecast):
@@ -87,7 +91,7 @@ class Calculate(Forecast):
     storage_loss_pct: Percent | None = None
     now_transport_inr: Amount | None = None
     future_transport_inr: Amount | None = None
-    zero_other_costs: bool = Field(False, description="Only if user explicitly confirms zero other costs and loss")
+    zero_other_costs: StrictBool = Field(False, description="True only for explicit zero other expenses AND losses")
 
 
 class Simulate(Calculate):

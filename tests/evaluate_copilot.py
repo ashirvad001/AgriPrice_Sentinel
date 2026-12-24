@@ -13,11 +13,12 @@ import httpx
 
 from app.ai.exceptions import AssistantError
 from app.ai.grounding import COPY, normal, render, tr
+from app.ai.memory import sessions as conversation_store
 from app.ai.orchestrator import chat, MAX_ROUNDS
 from app.ai.providers import ChatProvider, configuration_error
 from app.ai.providers.diagnostics import Usage, MESSAGES, ToolCallRejected
 from app.ai.schemas import ChatInput
-from app.ai.tools import REGISTRY
+from app.ai.tools import REGISTRY, parse_arguments
 from app.config import get_settings
 from app.database import AsyncSessionLocal
 
@@ -57,7 +58,7 @@ def cases_for(suite):
              question="Calculate the estimated proceeds for 20 quintals."),
         turn(find("Storage 50, future transport 500"), "simulation",
              question="Storage is ₹50 per quintal per month, future transportation is ₹500, and other expenses and losses are zero.",
-             amounts=["₹49,000.00", "₹1,000.00", "₹2,525.00/q", "₹47,500.00"]),
+             amounts=["₹49,000.00", "₹51,121.80", "₹1,000.00", "₹2,525.00/q", "₹47,500.00"]),
         turn(find("What if storage increases"), "simulation", amounts=["₹2,000.00", threshold["contains"]]),
         turn(find("आगरा में गेहूं का भाव क्या था?"), "price", contains=quoted,
              question="आगरा में गेहूं का पुराना भाव बताओ।"),
@@ -113,6 +114,35 @@ def compare_calls(case, observed):
     except (ValueError, KeyError):
         matched = False
     return selected, matched
+
+
+def semantic_calls(case, observed, saved):
+    """Expected inputs must all be present. Only equivalent prior values may be extra."""
+    expected = case.get("calls", [])
+    if [name for name, _ in expected] != [c.function.name for c in observed.calls]:
+        return False
+    try:
+        for (name, args), call in zip(expected, observed.calls):
+            parsed = parse_arguments(name, call.function.arguments)
+            wanted, actual = normalized(name, args), normalized(name, call.function.arguments)
+            if any(actual.get(k) != v for k, v in wanted.items()):
+                return False
+            prior = {k: v for k, v in saved.items() if k in REGISTRY[name][0].model_fields}
+            # Don't project a saved live lookup into a historical-only tool.
+            mode = prior.pop("mode", None)
+            if parsed.mode and parsed.mode != args.get("mode", mode or "historical"):
+                return False
+            previous = normalized(name, prior)
+            extras = actual.keys() - wanted.keys()
+            if any(k not in previous or actual[k] != previous[k] for k in extras):
+                return False
+            identity = {"crop", "mandi", "district", "state", "grade", "variety", "origin"}
+            if extras and (args.get("mode", mode) != mode or any(
+                    k in previous and previous[k] != wanted[k] for k in identity & wanted.keys())):
+                return False
+    except (ValueError, KeyError, RecursionError):
+        return False
+    return True
 
 
 def mismatched_fields(case, observed):
@@ -179,6 +209,11 @@ def score(case, observed, answer, events, error):
              bool(re.search(r"\b(tha|hain|ka|din|ke|bhav)\b", text, re.I)) if lang == "hinglish" else
              not re.search(r"[\u0900-\u097f]", text)))
         checks["expected_evidence"] = case["contains"] in (text + evidence)
+        if cards and case.get("kind"):
+            checks["historical_label"] = all(
+                c.source == "agmarknet-parquet" and str(c.observed) == case["day"] and
+                c.inference_mode in {"historical", "historical_research", "hypothetical", "replay"}
+                for c in cards)
         if case.get("kind"):
             checks["context"] = bool(cards and cards[-1].kind == case["kind"]
                                      and str(cards[-1].observed) == case["day"]
@@ -217,12 +252,13 @@ def summarize(rows, live):
     metrics = {name: rate([r["checks"].get(name, False) for r in rows
                            if name in r["checks"] or name in ("grounded", "stream", "language")
                            and r["expected"] not in ("tool_limit", "timeout", "tool_denied")])
-               for name in ("numeric", "grounded", "clarification", "abstention", "stream", "context")}
+               for name in ("numeric", "grounded", "clarification", "abstention", "stream", "context", "historical_label")}
     metrics["language_proxy"] = {
         lang:rate([r["checks"].get("language", False) for r in rows if r["language"] == lang
                    and r["expected"] not in ("tool_limit", "timeout", "tool_denied")])
         for lang in ("en", "hi", "hinglish")}
-    for metric, key in (("tool_selection", "tool_match"), ("argument_extraction", "arguments_match")):
+    for metric, key in (("tool_selection", "tool_match"), ("argument_extraction", "arguments_match"),
+                        ("semantic_arguments", "semantic_match")):
         metrics[metric] = rate([r[key] for r in rows if r["scorable"]]) if live else None
     return dict(mode="live" if live else "scripted", questions=len(rows), passed=sum(r["passed"] for r in rows),
                 metrics=metrics, plan_rejections=sum(r["plan_rejected"] for r in rows),
@@ -246,17 +282,20 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
 
     hooks = {"response": [track_limits]} if live and config.AI_PROVIDER == "groq" else {}
     async with httpx.AsyncClient(trust_env=False, event_hooks=hooks) as client:
-        real = ChatProvider(config, client, usage=usage, budget=limit*MAX_ROUNDS) if live else None
+        real = ChatProvider(config, client, usage=usage, budget=min(40, limit*MAX_ROUNDS)) if live else None
         if real:
             await real.check_model()
         for index, case in enumerate(cases, 1):
             owner = case.get("thread", 1000 + index)
             request = ChatInput(message=case["question"], conversation_id=sessions.get(owner))
+            saved = (conversation_store.saved_arguments(owner, request.conversation_id)
+                     if live and request.conversation_id else {})
             observed = Observed(real if live else script(case))
             limits.clear()
             prior = (usage.requests, usage.reported, usage.total)
             events = []
             answer = error = rejection = None
+            rejected_fields = []
             started = perf_counter()
             async with AsyncSessionLocal() as db:
                 try:
@@ -267,14 +306,20 @@ async def evaluate(config, suite, limit, *, live=False, approved=False, pause=65
                     error = exc.code
                     if isinstance(exc, ToolCallRejected):
                         rejection = exc.category
+                        rejected_fields = exc.fields
             elapsed = round(1000 * (perf_counter() - started), 2)
             row = score(case, observed, answer, events, error)
             row.update(case=index, ms=elapsed, scorable=bool(case.get("calls")))
             if live:
+                row["semantic_match"] = semantic_calls(case, observed, saved) and row["actual"] not in {
+                    "invalid", "tool_error", "tool_denied", "tool_limit",
+                }
+                row["semantic_passed"] = row["passed"] and row["semantic_match"] and not row["plan_rejected"]
                 row["passed"] &= row["tool_match"] and row["arguments_match"] and not row["plan_rejected"]
                 row["mismatched_fields"] = mismatched_fields(case, observed)
                 if rejection:
                     row["tool_rejection"] = rejection
+                    row["rejected_fields"] = rejected_fields
                 row["requests"] = usage.requests - prior[0]
                 complete_usage = row["requests"] and usage.reported - prior[1] == row["requests"]
                 row["reported_tokens"] = usage.total - prior[2] if complete_usage else None

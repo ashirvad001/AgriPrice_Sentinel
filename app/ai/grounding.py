@@ -7,14 +7,14 @@ from pydantic import ValidationError
 from app.market_data import canonical
 from .schemas import Plan
 
+MARKETS = {"agra": ("agra", "आगरा"), "ajuha": ("ajuha", "अजुहा"), "achalda": ("achalda", "अछल्दा")}
 ALIASES = {
     "wheat": ("wheat", "gehun", "gehu", "gehoon", "गेहूं", "गेहूँ", "गेहुं"),
     "rice": ("rice", "chawal", "चावल"),
     "potato": ("potato", "aloo", "आलू"),
     "onion": ("onion", "pyaz", "pyaaz", "प्याज", "प्याज़"),
     "tomato": ("tomato", "tamatar", "टमाटर"),
-    "agra": ("agra", "आगरा"), "ajuha": ("ajuha", "अजुहा"),
-    "achalda": ("achalda", "अछल्दा"), "uttar pradesh": ("uttar pradesh", "उत्तर प्रदेश"),
+    **MARKETS, "uttar pradesh": ("uttar pradesh", "उत्तर प्रदेश"),
 }
 CROPS = ("wheat", "rice", "potato", "onion", "tomato")
 CURRENT = re.compile(r"\b(today|current|live|aaj|abhi|now(?! transport)|latest live)\b|आज|अभी|वर्तमान", re.I)

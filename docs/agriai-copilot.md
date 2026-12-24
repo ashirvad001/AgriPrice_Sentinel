@@ -111,8 +111,24 @@ An error or a zero remaining daily request count stops the run. Count attempted
 questions separately from requested questions. Missing token usage stays unknown.
 
 Extra arguments fail strict grading even if they describe the right market.
+`argument_extraction` keeps the existing exact comparison after normalization.
+`semantic_arguments` separately checks that the same tools and all current inputs
+were supplied. It accepts redundant fields only when they match an owner-scoped
+snapshot taken before the turn. A later result cannot justify an earlier argument.
+Market and date changes invalidate the previous scenario. The overall pass count
+still uses the strict checks. Both extraction metrics are null in scripted runs.
+
+The planner can select any registered tool. A forecast referencing a saved
+observation needs only the duration. A cost-only follow-up can edit the stored
+scenario without restating its market. Use a JSON integer for days, numbers for
+amounts and a boolean for an explicit confirmation of zero remaining costs and
+losses. Omit unknown values. The backend validates each edit in the current
+message, including repeated values. A partially specified transport charge stays
+in private session state until the user supplies or confirms the remaining costs.
+
 `mismatched_fields` contains schema names only. For `provider_function`, the optional
-`tool_rejection` category summarizes recognized validation messages. An unspecified
+`tool_rejection` category summarizes recognized validation messages. `rejected_fields`
+only lists known field names found in validation paths. An unspecified
 category means the provider supplied no recognized reason. Keep raw provider errors,
 failed generations, argument values and authorization headers out of reports.
 

@@ -23,6 +23,23 @@ class Context:
         self.identity.clear()
         self.history.clear()
 
+    def saved_arguments(self):
+        """Only verified values. Never infer a blanket zero-cost confirmation."""
+        values = dict(self.identity)
+        if self.selection:
+            sel = self.selection
+            values.update(sel.model_dump(exclude_none=True, include={
+                "origin", "mode", "horizon_days", "quantity_q", "storage_inr_per_q_month",
+                "storage_loss_pct", "hypothetical_price",
+            }))
+            for when in ("now", "future"):
+                costs = getattr(sel, when)
+                if costs is not None:
+                    values[when + "_transport_inr"] = costs.transport_inr
+                elif when in sel._pending_transport:
+                    values[when + "_transport_inr"] = sel._pending_transport[when]
+        return values
+
 
 @dataclass
 class Session:
@@ -59,6 +76,11 @@ class Sessions:
         with self.lock:
             self._owned(owner, key)
             del self.sessions[key]
+
+    def saved_arguments(self, owner, key):
+        with self.lock:
+            self._prune(monotonic())
+            return self._owned(owner, key).context.saved_arguments()
 
     @contextmanager
     def lease(self, owner, key, rpm):

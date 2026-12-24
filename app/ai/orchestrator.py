@@ -5,15 +5,13 @@ import logging
 import re
 from time import monotonic
 
-from pydantic import ValidationError
-
 from .exceptions import AssistantError
 from .grounding import CROPS, SENSITIVE, UNSUPPORTED, language, mentioned, normal, normalize_dates, render
 from .memory import sessions
 from .prompts import evidence, messages
 from .providers import Provider
 from .schemas import Answer, ChatInput, Result
-from .tools import DEFINITIONS, REGISTRY, execute
+from .tools import REGISTRY, definitions_for, execute, parse_arguments
 
 log = logging.getLogger("agriai")
 MAX_ROUNDS = 4
@@ -23,15 +21,20 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
     if UNSUPPORTED.search(message):
         return '{"sections":["unavailable"]}', []
     thread = messages(ctx, message)
+    definitions = definitions_for(ctx, message)
     results, used, ids = [], set(), set()
     for iteration in range(MAX_ROUNDS):
         available = len(results) < settings.AI_MAX_TOOL_CALLS and iteration < MAX_ROUNDS - 1
         # Groq strict schemas cannot be combined with tools. Keep tools open for compound questions.
-        if results and (results[-1].status != "ok" or not re.search(r"\b(and|also|then|aur)\b|और", message, re.I)):
+        # Conjoined expense fields belong to one calculation, not extra actions.
+        compound = re.search(r"\b(and|also|then|aur)\b|और", message, re.I)
+        if results and results[-1].tool == "simulate_selling_options":
+            compound = re.search(r"\b(break[- ]even|compare|forecast|history)\b|बराबरी|तुलना", message, re.I)
+        if results and (results[-1].status != "ok" or not compound):
             available = False
         started = monotonic()
         try:
-            reply = await provider.complete(thread, DEFINITIONS if available else [])
+            reply = await provider.complete(thread, definitions if available else [])
         except BaseException:
             log.info("provider_failure elapsed_ms=%d", (monotonic()-started)*1000)
             raise
@@ -51,7 +54,7 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
             emit("tool_started", {"tool": name})
             started = monotonic()
             try:
-                args = REGISTRY[name][0].model_validate_json(call.function.arguments)
+                args = parse_arguments(name, call.function.arguments)
                 signature = (name, args.model_dump_json(exclude_none=True))
                 if signature in used:
                     raise AssistantError("tool_limit", 422)
@@ -61,10 +64,10 @@ async def plan(provider: Provider, db, settings, ctx, message, emit):
                     result = await execute(db, settings, candidate, name, args, message)
                     # Preserve a historical scenario after a failed same-market live lookup.
                     # Invalid or unverified financial edits must never become assumptions.
-                    if result.status not in ("invalid", "live_missing", "tool_error", "missing"):
+                    if result.status in ("ok", "expenses", "quantity", "ambiguous", "horizon", "window"):
                         ctx.selection, ctx.identity = candidate.selection, candidate.identity
                         ctx.history, ctx.inference_mode = candidate.history, candidate.inference_mode
-            except ValidationError:
+            except (ValueError, RecursionError):
                 result = Result(tool=name, status="invalid")
             except (AssistantError, TimeoutError):
                 raise
@@ -97,6 +100,12 @@ async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit
                     ctx.selection = deepcopy(request.selection)
                 emit("response_started", {"conversation_id": str(key), "language": ctx.language})
                 content, results = await plan(provider, db, settings, ctx, normalize_dates(request.message), emit)
+                if results and all(r.status in {"invalid", "tool_error", "missing", "date", "live_missing"}
+                                   for r in results):
+                    # A rejected edit (including an attempted crop change) must not
+                    # discard the last verified scenario.
+                    ctx = deepcopy(entry.context)
+                    ctx.language = language(request, ctx.language)
                 text, invalid = render(ctx.language, content, results)
                 if invalid:
                     log.info("grounding_rejected")

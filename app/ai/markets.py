@@ -11,7 +11,7 @@ from app.ml.scenarios import money
 from app.repositories.market_repository import matched
 from app.services import decision_service as service
 from app.services.point_candidate import LOOKBACK
-from .grounding import CROPS, CURRENT, mentioned, normal, tr
+from .grounding import CROPS, CURRENT, MARKETS, mentioned, normal, tr
 from .schemas import Card, Datum, Point, Selection
 
 NAMES = ("crop", "mandi", "state", "district", "variety", "grade")
@@ -81,28 +81,70 @@ async def resolve(db, ctx, args, text, is_catalog):
     for name in NAMES:
         value = getattr(args, name)
         if value:
-            if not mentioned(value, text) and normal(previous.get(name, "")) != normal(value):
-                raise Need("invalid")
+            if not mentioned(value, text):
+                if normal(previous.get(name, "")) != normal(value):
+                    raise Need("invalid")
+                # A copied field cannot narrow a new market to the old grade or district.
+                continue
             scope[name] = normal(value)
     # Never narrow an ambiguous query using a model-invented district or series.
     crops = [crop for crop in CROPS if mentioned(crop, text)]
+    if len(crops) > 1:
+        raise Need("ambiguous")
     if len(crops) == 1:
-        if scope.get("crop", crops[0]) != crops[0]:
+        if args.crop and normal(args.crop) != crops[0]:
             raise Need("invalid")
         scope["crop"] = crops[0]
+    if not is_catalog:
+        # Recognize aliases even when the model incorrectly repeats a previous market.
+        named = {k for k in MARKETS if mentioned(k, text)}
+        peer = getattr(args, "other_mandi", None)
+        if peer:
+            named.discard(normal(peer))
+        if named and (len(named) > 1 or (args.mandi and normal(args.mandi) not in named)):
+            raise Need("invalid")
+        if named:
+            scope["mandi"] = named.pop()
+        # A new location may be outside the alias table or even the archive.
+        # If the tool omitted it or copied the old one, ask instead of silently
+        # quoting the last market. Prices and language requests are not locations.
+        if previous and not {"mandi", "state", "district"}.intersection(scope) and not peer:
+            location = re.search(
+                r"\b(?:in|at|(?:market|mandi)\s+to)\s+([^\W\d_]+)", text, re.I)
+            if location and location[1].casefold() not in {
+                    "english", "hindi", "hinglish", "inr", "rupees", "quintals", "q",
+                    "the", "this", "that", "my", "same",
+            }:
+                raise Need("market")
+        if previous and re.search(r"\b(?:switch to|change (?:the )?(?:crop|market|mandi) to)\b", text, re.I):
+            if not any(k in scope for k in ("crop", "mandi")):
+                raise Need("market")
     dates = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text)
     requested = [v.isoformat() for v in (args.origin, getattr(args, "start", None)) if v]
-    if dates and not requested and (not sel or dates != [str(sel.origin)]) and not is_catalog:
+    if dates and set(dates) != set(requested) and not (
+            not requested and sel and set(dates) == {str(sel.origin)} and not is_catalog):
         raise Need("date")
     if args.origin and args.origin.isoformat() not in text and (not sel or args.origin != sel.origin):
         raise Need("date")
     if getattr(args, "start", None) and args.start.isoformat() not in text:
         raise Need("date")
-    if getattr(args, "horizon_days", None) and (not sel or args.horizon_days != sel.horizon_days):
-        if not re.search(rf"(?<![\d.-]){args.horizon_days}(?![\d.-])|(?<!\d){args.horizon_days}-day", text):
+    horizons = set()
+    if hasattr(args, "horizon_days"):
+        horizons = {int(v) for v in re.findall(r"(?<![\d.-])(\d+)[ -]?(?:days?\b|दिन|din\b)", text, re.I)}
+        old_horizon = sel.horizon_days if sel else None
+        if horizons and horizons != {args.horizon_days or old_horizon}:
+            raise Need("horizon")
+        if args.horizon_days and not horizons and args.horizon_days != old_horizon:
             raise Need("horizon")
     live = bool(CURRENT.search(text))
+    historical = bool(dates or re.search(r"\b(?:historical|archive|purana|purane)\b|पुरान", text, re.I))
+    if (live and historical) or (historical and args.mode == "live"):
+        raise Need("live_missing" if live else "invalid")
+    if sel and sel.mode == "live" and args.mode == "historical" and not historical:
+        raise Need("invalid")
     mode = "live" if live else args.mode or (sel.mode if sel else "historical")
+    if historical:
+        mode = "historical"
     if live and (args.origin or args.mode == "historical"):
         raise Need("live_missing")
     if mode == "live" and (args.origin or (not live and args.mode == "live" and not (sel and sel.mode == "live"))):
@@ -110,6 +152,11 @@ async def resolve(db, ctx, args, text, is_catalog):
     if not sel and previous and all(n not in previous or normal(previous[n]) == v for n, v in scope.items()):
         scope = {**previous, **scope}
     changed = any(normal(previous.get(n, "")) != v for n, v in scope.items())
+    if (changed and previous) or (sel and args.origin and args.origin != sel.origin):
+        if args.origin and not dates:
+            raise Need("date")
+        if getattr(args, "horizon_days", None) and not horizons:
+            raise Need("horizon")
     if changed or (sel and mode != sel.mode):
         if "crop" not in scope and previous.get("crop"):
             scope["crop"] = normal(previous["crop"])
@@ -118,7 +165,7 @@ async def resolve(db, ctx, args, text, is_catalog):
         ctx.reset()
         sel = None
     if args.origin and sel and sel.origin != args.origin:
-        sel = ctx.selection = Selection(series_id=sel.series_id, origin=args.origin)
+        sel = ctx.selection = Selection(series_id=sel.series_id, origin=args.origin, replay=sel.replay)
     source = LIVE if mode == "live" else HISTORY
     day = today() if mode == "live" else args.origin or (sel.origin if sel and not is_catalog else None)
     if day and mode == "historical" and day >= today():
