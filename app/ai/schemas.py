@@ -9,15 +9,18 @@ from pydantic import Field, PrivateAttr, StrictBool, StringConstraints, model_va
 from app.ml.scenarios import (
     Amount, Contract, Costs, Horizon, Mode, Percent, Quantity, Quote, SeriesID,
 )
+from app.rag.schemas import Citation
 
 Language = Literal["en", "hi", "hinglish"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 ToolName = Literal["lookup_catalog", "get_market_price", "get_price_history", "get_price_forecast",
-                   "compare_mandis", "simulate_selling_options", "calculate_break_even_price"]
+                   "compare_mandis", "simulate_selling_options", "calculate_break_even_price",
+                   "search_agricultural_knowledge"]
 Kind = Literal["catalog", "price", "history", "forecast", "comparison", "simulation", "break_even"]
 Inference = Literal["historical", "live", "historical_research", "replay", "hypothetical", "unavailable"]
 Reason = Literal["ok", "market", "ambiguous", "date", "horizon", "expenses", "quantity",
-                 "missing", "live_missing", "invalid", "tool_error", "window", "limit"]
+                 "missing", "live_missing", "invalid", "tool_error", "window", "limit",
+                 "insufficient_evidence", "current_unverified", "retrieval_unavailable", "role"]
 
 
 class Selection(Contract):
@@ -127,10 +130,16 @@ class Card(Contract):
     rows: list[Datum] = Field(default_factory=list)
 
 
+class SupportedClaim(Contract):
+    statement: str
+    citation: Citation
+
+
 class Result(Contract):
     tool: ToolName
     status: Reason
     card: Card | None = None
+    claims: list[SupportedClaim] = Field(default_factory=list, max_length=2)
 
 
 class Answer(Contract):

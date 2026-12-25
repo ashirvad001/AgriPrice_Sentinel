@@ -154,11 +154,18 @@ class ChatProvider:
                     max_completion_tokens=min(limit or s.AI_MAX_OUTPUT_TOKENS, s.AI_MAX_OUTPUT_TOKENS))
         if self.groq_oss:
             body.update(reasoning_effort="low", include_reasoning=False)
-        if output == "intent":
+        if output in ("intent", "claims"):
             if tools or not self.groq_oss or s.AI_MODEL != GROQ_MODEL:
                 raise AssistantError("provider_structured", 502)
-            from ..structured import intent_format
-            body.update(stream=False, response_format=intent_format())
+            if output == "claims":
+                if not (s.AI_RAG_ENABLED and s.AI_RAG_SYNTHESIS and s.AI_ROUTING_MODE == "structured"):
+                    raise AssistantError("tool_denied", 422)
+                from ..knowledge import claim_format
+                schema = claim_format()
+            else:
+                from ..structured import intent_format
+                schema = intent_format(s.AI_RAG_ENABLED)
+            body.update(stream=False, response_format=schema)
         elif tools:
             body.update(tools=tools, tool_choice="auto")
             if self.groq_oss:

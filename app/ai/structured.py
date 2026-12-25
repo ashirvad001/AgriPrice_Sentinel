@@ -11,7 +11,17 @@ from .tools import REGISTRY, parse_arguments
 
 Action = Literal["lookup_catalog", "get_market_price", "get_price_history", "get_price_forecast",
                  "compare_mandis", "simulate_selling_options", "calculate_break_even_price",
-                 "clarification", "general_help", "unsupported"]
+                 "search_agricultural_knowledge", "clarification", "general_help", "unsupported"]
+KNOWLEDGE = "search_agricultural_knowledge"
+DOCUMENT_INSTRUCTION = """
+Use search_agricultural_knowledge for official eNAM registration, trader procedures, bidding,
+assaying, payments, foodgrain storage practices, MSP concepts and PM-Kisan app questions,
+including follow-ups about documents, mobile access, or explanation in a different language.
+For document-only questions all market and scenario fields must be null. Even if an amount or
+commodity appears in a policy question, it is not a market observation. Current benefits,
+eligibility and MSP rates require abstention. Do not treat commodity quotes, forecasts or
+storage expense calculations as documents. Combine knowledge and market intents only for
+two distinct requests. Use unsupported for unrelated topics."""
 SECTIONS = {"clarification": "clarify", "general_help": "app", "unsupported": "unavailable"}
 
 INSTRUCTION = """Classify one message for a read-only agricultural market application.
@@ -32,6 +42,21 @@ Use numbers without units for days, quintals, INR per lot for transport, INR per
 month for storage, and percentages for commission on both sales and storage loss. Use
 zero_other_costs=true only on explicit confirmation of zero remaining costs AND losses.
 hypothetical_price must be a user-supplied assumption. Do not calculate any value."""
+INSTRUCTION += """
+For a specified date or a single old quote use get_market_price. Use get_price_history for
+undated historical series including requests for historical price. For a new duration on
+an observation extract only horizon_days. For edits to a scenario send only changed costs.
+Keep zero_other_costs null unless explicitly confirmed. A blanket confirmation sets the flag,
+leaving individual unstated expenses null. Future transport uses future_transport_inr.
+transport_inr and other_transport_inr apply exclusively to compare_mandis. Use null for
+mode unless the user asks for a live quote. Always call the relevant calculation tool
+even if some fields are missing. It will ask for missing costs and quantities.
+Distinguish an unknown intent from missing parameters. An intent to estimate earnings or
+change lot costs goes to simulate_selling_options even with ONLY a quantity or cost.
+Use calculate_break_even_price only for an explicit question about the matching price.
+Never use general_help for calculations. In all languages keep every field unrelated to
+the selected intent null, including false flags. For a quote, supply only named location
+and product fields plus an explicit origin date or live mode when applicable."""
 
 
 class Turn(BaseModel):
@@ -70,8 +95,10 @@ class Turn(BaseModel):
         return self
 
 
-def intent_format():
+def intent_format(documents=False):
     schema = Turn.model_json_schema()
+    if not documents:
+        schema["properties"]["intents"]["items"]["enum"].remove(KNOWLEDGE)
     schema.pop("title", None)
     for prop in schema["properties"].values():
         prop.pop("title", None)
@@ -99,10 +126,14 @@ def parse_turn(reply):
             sections = [SECTIONS[turn.intents[0]]]
         else:
             fields = {k: v for k, v in raw.items() if k not in {"intents", "language"} and v is not None}
-            allowed = set().union(*(REGISTRY[name][0].model_fields for name in turn.intents))
+            allowed = set().union(*(REGISTRY[name][0].model_fields for name in turn.intents if name != KNOWLEDGE))
             if fields.keys() - allowed:
                 raise ValueError("Unrelated argument")
             for name in turn.intents:
+                if name == KNOWLEDGE:
+                    # Query text is bound to the authenticated request, never generated.
+                    actions.append((name, "{}"))
+                    continue
                 args = {k: v for k, v in fields.items() if k in REGISTRY[name][0].model_fields}
                 encoded = json.dumps(args, allow_nan=False)
                 parse_arguments(name, encoded)

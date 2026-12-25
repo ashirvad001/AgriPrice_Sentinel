@@ -11,7 +11,7 @@ from .memory import sessions
 from .prompts import evidence, messages
 from .providers import Provider
 from .schemas import Answer, ChatInput, Result
-from .structured import INSTRUCTION, parse_turn, unsafe_instruction
+from .structured import DOCUMENT_INSTRUCTION, INSTRUCTION, KNOWLEDGE, parse_turn, unsafe_instruction
 from .tools import REGISTRY, definitions_for, execute, parse_arguments
 
 log = logging.getLogger("agriai")
@@ -52,23 +52,43 @@ async def run_tool(db, settings, ctx, message, emit, used, name, raw):
 
 
 async def plan(provider: Provider, db, settings, ctx, message, emit):
-    if UNSUPPORTED.search(message):
+    documents = settings.AI_ROUTING_MODE == "structured" and settings.AI_RAG_ENABLED
+    if UNSUPPORTED.search(message) and not documents:
         return '{"sections":["unavailable"]}', []
     thread = messages(ctx, message)
     results, used, ids = [], set(), set()
     if settings.AI_ROUTING_MODE == "structured":
         if unsafe_instruction(message):
             return '{"sections":["unavailable"]}', []
-        thread[0]["content"] = INSTRUCTION
+        thread[0]["content"] = INSTRUCTION + (DOCUMENT_INSTRUCTION if documents else "")
         reply = await provider.complete(thread, [], output="intent")
-        _, actions, content = parse_turn(reply)
+        turn, actions, content = parse_turn(reply)
         if len(actions) > settings.AI_MAX_TOOL_CALLS:
             raise AssistantError("tool_limit", 422)
+        wants_docs = KNOWLEDGE in turn.intents
+        if wants_docs and not documents:
+            raise AssistantError("tool_denied", 422)
+        if documents and UNSUPPORTED.search(message) and (not wants_docs or len(actions) > 1):
+            # Policy questions must not become market-price lookups, even on misclassification.
+            ctx.forget_documents()
+            return '{"sections":["unavailable"]}', []
+        if not wants_docs and turn.intents != ["clarification"]:
+            ctx.forget_documents()
+        # Keep the two evidence paths independent even if one needs clarification.
         for name, raw in actions:
+            if name == KNOWLEDGE:
+                continue
             result = await run_tool(db, settings, ctx, message, emit, used, name, raw)
             results.append(result)
             if result.status != "ok":
                 break
+        if wants_docs:
+            from .knowledge import search_agricultural_knowledge
+            emit("tool_started", {"tool": KNOWLEDGE})
+            result = await search_agricultural_knowledge(
+                settings, ctx, message, provider, emit, mixed=len(actions) > 1)
+            results.append(result)
+            emit("tool_completed", {"tool": KNOWLEDGE, "status": result.status})
         return content, results
     definitions = definitions_for(ctx, message)
     for iteration in range(MAX_ROUNDS):
@@ -128,6 +148,7 @@ async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit
                     # discard the last verified scenario.
                     ctx = deepcopy(entry.context)
                     ctx.language = language(request, ctx.language)
+                    ctx.forget_documents()
                 clarification = "market"
                 if settings.AI_ROUTING_MODE == "structured" and ctx.selection and not results:
                     prior = ctx.history[-1].split("/")[-1] if ctx.history else ""
@@ -135,6 +156,12 @@ async def chat(request: ChatInput, owner, db, settings, provider: Provider, emit
                         clarification = "expenses"
                     elif prior in {"quantity", "expenses", "horizon", "date"}:
                         clarification = prior
+                if settings.AI_ROUTING_MODE == "structured" and settings.AI_RAG_ENABLED and not results:
+                    from .knowledge import time_sensitive
+                    if time_sensitive(request.message):
+                        content, clarification = '{"sections":["clarify"]}', "current_unverified"
+                    elif ctx.document_topic == "eNAM registration" and not ctx.document_role:
+                        clarification = "role"
                 text, invalid = render(ctx.language, content, results, clarification=clarification)
                 if invalid:
                     log.info("grounding_rejected")

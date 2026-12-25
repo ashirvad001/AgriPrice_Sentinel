@@ -66,6 +66,7 @@ def provider_status(settings=Depends(get_settings)):
     state = availability(settings)
     signal = health.state(settings) if state == "configured" else state
     return {"status": signal, "available": signal in ("configured", "verified"),
+            "documents": settings.AI_RAG_ENABLED and settings.AI_ROUTING_MODE == "structured",
             "provider": settings.AI_PROVIDER if state == "configured" else None}
 
 

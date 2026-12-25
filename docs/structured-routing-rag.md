@@ -15,7 +15,9 @@ names of saved fields and recent statuses accompany the current question for ext
 The backend resolves actual saved values. It keeps language selection and explicit
 user language overrides authoritative.
 
-Structured mode makes at most one non-streaming completion for a routable turn.
+Structured mode makes one non-streaming extraction request for a routable turn.
+When the document feature and synthesis are enabled a separate evidence selection
+request may follow. The market-only path still has a one-completion limit.
 The [Groq structured output requirements](https://console.groq.com/docs/structured-outputs)
 require all fields and a closed object. Missing inputs use null, and zero stays numeric.
 The request sets strict JSON Schema and sends no tools. Provider streaming is disabled.
@@ -63,8 +65,8 @@ without authorization. No evaluation is triggered when the app starts.
 
 ## Local document pipeline
 
-The standalone endpoint reads reviewed sources. There is no retrieval tool in
-Copilot. Documents are untrusted references. They cannot change prompts or execute
+The standalone endpoint reads reviewed sources. Structured Copilot can use the
+same service when explicitly enabled. Documents are untrusted references. They cannot change prompts or execute
 code. Clients should render returned excerpts as plain text, show the official source,
 publication date, heading or page and document version, and avoid interpreting
 historical policies as current entitlements.
@@ -177,7 +179,11 @@ An unavailable index yields 503. An empty or below-threshold match yields
 requests before ranking. They are heuristic and can miss paraphrases.
 
 Semantic search uses normalized dot products. Lexical search uses word and bigram
-TF-IDF. Hybrid scoring adds 0.32 × lexical × (1 − semantic) to semantic similarity.
+TF-IDF. Hybrid search also recognizes a controlled Hindi and transliterated domain
+vocabulary. It takes the better semantic score from the original query and an
+expanded version, batched together when both fit. It adds a lexical boost of
+weight × lexical × (1 − semantic). Weight is 0.65 for expanded queries and 0.32
+otherwise. Original inputs and indexed embeddings remain unchanged.
 Scores rank passages and are not probabilities. Near-duplicate text is removed
 at a token-set Jaccard threshold of 0.90.
 
@@ -187,4 +193,92 @@ when the source or chunker changes. The evaluator validates the original local
 sources before scoring. It reports average fraction of relevant passages retrieved
 at 3 and 5, first relevant reciprocal rank capped at 5, source/excerpt consistency,
 unsupported rejection and local timing. The benchmark is small and was used to
-develop scope checks. Add independent multilingual queries before acceptance.
+develop scope checks. A second benchmark in `tests/rag_heldout.json` was frozen
+before changing retrieval. Use `python -m tests.evaluate_rag --dataset heldout`
+to reproduce it on this snapshot. Keep future tuning separate from this set.
+
+## Phase 7B document answers
+
+Enable only in a private pilot process after confirming provider access and budget.
+The default is native routing with document integration off. No browser API key
+or public environment flag is needed. Use the server settings below together
+with the application, database and historical bundle setup in [Copilot](agriai-copilot.md).
+
+| Setting | Pilot value | Meaning |
+|---|---|---|
+| AI_ENABLED | true | Enables the actual provider. Keep false in the browser test harness |
+| AI_PROVIDER | groq | Existing provider |
+| AI_MODEL | openai/gpt-oss-20b | Strict schema mode |
+| AI_ROUTING_MODE | structured | Enables the document intent when allowed |
+| AI_RAG_ENABLED | true | Enables search in chat and document suggestions. False leaves standalone search available |
+| AI_RAG_SYNTHESIS | true | Enables a second strict request to select spans. False allows direct extraction only for high-scoring matches |
+| AI_MAX_OUTPUT_TOKENS | 1024 | Per-request pilot limit |
+| AI_REQUEST_TIMEOUT | 55 | Overall seconds per turn, including both calls |
+| GROQ_API_KEY | private | Backend only |
+
+The router treats `search_agricultural_knowledge` as a separate structured capability.
+No arguments from the model can select a URL, filesystem path or arbitrary query.
+The server validates the user message and binds the appropriate question or mixed
+clause. Market evidence remains in the existing tools. For document follow-ups the
+session retains a bounded topic, role and references to signed-off spans by ID,
+digest and score. It rechecks sources on translation. It does not store raw transcripts.
+Only names of market fields, statuses, document topic and role accompany the question.
+
+The selector sees at most seven short public spans. The backend authenticates the
+snapshot against the reviewed source metadata and normalized section fingerprints
+in `docs/rag-sources.json`. The current allowlist requires one complete passage per
+section. Longer or re-chunked documents remain outside chat until reviewed. The
+standalone search endpoint can handle multiple chunks per section. A candidate
+must satisfy subject, audience, freshness and qualifier checks before selection.
+The second request has no tools. Its only allowable claims reference the whole
+excerpt with both an ordinal and a passage ID. Up to two are accepted. Unknown
+IDs, invalid ordinals, conflicting evidence flags or extra prose cause abstention.
+The backend supplies links, dates, labels and verified short translations. Where
+a translation is unavailable the original English text stays visible. Relevance
+checks are heuristic. A verified quotation may still fail to answer the question.
+
+The authenticated SSE route emits progress while searching and checking sources.
+Text and source cards appear only after validation. The dashboard renders quotations
+as text and links only to government HTTPS origins. If the index or encoder is
+absent or invalid, chat reports unavailable retrieval, with no remote substitution.
+An outdated, unsupported or unverifiable question receives a limitation or a request
+for clarification. Archived details cannot confirm today's policy or eligibility.
+
+### Local reproduction
+
+Use the dependency, import and integrity instructions above. Keep model files,
+snapshots, the database, the generated index and evaluation outputs outside Git.
+The reviewed archive here was 46 passages, 200 KiB of SQLite data, about 320 KiB
+of private snapshots and 135.4 MB for the tokenizer and model. CPU encoder and
+index initialization took 3.31–4.24 seconds in retrieval evaluations. Peak process
+memory reached about 557 MiB. Allow at least 1 GB for the retrieval process plus
+the API and ML bundles. The frozen model readiness check adds separate startup
+time. Use one pilot worker and wait for readiness. Instances are reused by index
+path, modification time, encoder path and retrieval settings. Restart after swapping
+model files. No GPU or external embedding API is needed.
+
+With an isolated database, configured bundles and the structured settings above,
+keep AI_ENABLED false for the following offline tests. Set OUTPUT to a new path
+outside the repository. The evaluator writes a sibling progress journal.
+
+```powershell
+python -m pytest tests/test_structured.py tests/test_knowledge.py tests/test_rag.py -q
+python -m tests.evaluate_knowledge --output "$env:OUTPUT"
+python -m tests.evaluate_copilot --routing-mode structured --suite smoke
+```
+
+For the existing Playwright pilot add `COPILOT_RAG_TEST=1` alongside `COPILOT_TEST=1`
+in the dashboard shell. Set `AI_RAG_ENABLED=true`, `AI_ROUTING_MODE=structured`,
+`AI_ENABLED=false` and `DISPOSABLE_PILOT=1` in the test API shell. The test
+adapter controls only model outputs. Search, citation checks, authentication,
+SSE, market services and rendering run locally. See the [browser commands](agriai-copilot.md).
+
+Live evaluation is never automatic. Require fresh authorization and a confirmed Free
+organization. Reserve at most ten completions for a single market smoke conversation
+with the existing evaluator and at most eight for the four independent cases with
+`tests.evaluate_knowledge`. The latter requires `--live --approve-usage --confirmed-free`
+and a new output file. It waits 65 seconds between questions. The adjacent
+`.progress.jsonl` records every attempt before dispatch and every completed case.
+Count attempts even when no response was recorded. Enforce the shared allowance
+across processes. Do not replay interrupted requests. Allow browser prompts only
+after passing core checks and within the remaining authorization.

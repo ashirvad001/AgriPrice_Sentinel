@@ -40,7 +40,15 @@ def structured(intents, language="en", **fields):
 class BrowserProvider:
     failures = set()
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, *, output=None):
+        if output == "claims":
+            data = json.loads(messages[1]["content"])
+            # Script only the selection. No source bytes or citations are fabricated.
+            await asyncio.sleep(.6)
+            evidence = data["evidence"]
+            match = next((e for e in evidence if "Quality Assaying lab" in e["text"]), evidence[0])
+            return final(json.dumps({"availability":"supported", "limitation":"archive_only",
+                                     "claims":[{"span":match["span"], "passage_id":match["passage_id"]}]}))
         if messages[-1]["role"] == "tool":
             return final()
         question = json.loads(messages[1]["content"])["question"]
@@ -64,6 +72,15 @@ class BrowserProvider:
             "What about the 30-day forecast?": [("get_price_forecast", {"horizon_days": 30})],
             "Show this market’s historical prices.": [("get_price_history", {})],
         }
+        if output == "intent":
+            from app.ai.structured import KNOWLEDGE
+            if question.startswith("Explain eNAM assaying and"):
+                return structured([KNOWLEDGE, "get_market_price"], **agra)
+            if question in routes:
+                return structured([n for n, _ in routes[question]], **routes[question][0][1])
+            if question.startswith("Retry lookup"):
+                return structured(["general_help"])
+            return structured([KNOWLEDGE])
         if question in routes:
             return calls(*routes[question])
         return final('{"sections":["app"]}')
@@ -71,7 +88,10 @@ class BrowserProvider:
 
 def install(app):
     from app.api.routes_assistant import provider_for_request, provider_status
+    from app.config import get_settings
+    cfg = get_settings()
     app.dependency_overrides[provider_for_request] = BrowserProvider
     app.dependency_overrides[provider_status] = lambda: {
         "status": "configured", "available": True, "provider": "Scripted test double",
+        "documents": cfg.AI_RAG_ENABLED and cfg.AI_ROUTING_MODE == "structured",
     }

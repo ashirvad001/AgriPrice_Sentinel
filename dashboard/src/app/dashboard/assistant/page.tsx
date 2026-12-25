@@ -6,7 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowUp, ArrowUpRight, Check, Copy, LoaderCircle, MessagesSquare, RotateCcw, Sprout, Square, Trash2, X } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { takeDraft, type Handoff } from "@/components/AskAgriAI";
-import { availability, base, headers, problems, send, type Card, type Query } from "@/lib/copilot";
+import { availability, base, headers, problems, send, type Card, type Citation, type Query } from "@/lib/copilot";
+import { CitedAnswer } from "./sources";
 import { Evidence } from "./evidence";
 
 const indicators = {
@@ -22,7 +23,15 @@ const examples = [
   "Compare wheat mandis for 20 quintals in Agra on 2025-04-01.",
   "How do storage and transport affect break-even?",
 ];
-type Turn = { query: Query; text: string; cards: Card[]; error?: string };
+const guides = [
+  "How can a farmer register on eNAM?",
+  "ई-नाम पर उपज की गुणवत्ता की जाँच कहाँ होती है?",
+  "How was FIFO used in foodgrain storage?",
+  "eNAM par trader seller ko payment kaise kar sakta hai?",
+  "Which costs does CACP consider for MSP?",
+  "PM Kisan app mein bina OTP ke e-KYC kaise hoti thi?",
+];
+type Turn = { query: Query; text: string; cards: Card[]; sources?: Citation[]; language?:string; error?: string };
 const secondary = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50";
 
 function CopyAnswer({turn}: {turn:Turn}) {
@@ -32,7 +41,9 @@ function CopyAnswer({turn}: {turn:Turn}) {
       [c.title,c.identity,c.observed,c.target,c.source,c.freshness,c.inference_mode,c.model_version].filter(Boolean).join(" · "),
       ...[...c.fields,...c.rows].map(d => d.label+" — "+d.value),
     ]);
-    try { await navigator.clipboard.writeText([turn.text,...facts].join("\n")); set("Copied"); }
+    const references = (turn.sources ?? []).map(({source,section},i) =>
+      "["+(i+1)+"] "+[source.title,source.publisher,source.published ?? "Undated",section,source.url].join(" · "));
+    try { await navigator.clipboard.writeText([turn.text,...facts,...references].join("\n")); set("Copied"); }
     catch { set("Copy failed"); }
   }
   return <button className={secondary} onClick={copy}>{label === "Copied" ? <Check size={14}/> : <Copy size={14}/>}{label}</button>;
@@ -90,9 +101,9 @@ function Conversation({token}: {token:string|null}) {
     setTurns([...previous,{query,text:"",cards:[]}]);
     try {
       const id = await send(query,token,AbortSignal.any([current.signal,AbortSignal.timeout(130000)]),
-        (progress,text,cards) => {
+        (progress,text,cards,sources,language) => {
           setActivity(progress);
-          setTurns([...previous,{query,text,cards}]);
+          setTurns([...previous,{query,text,cards,sources,language}]);
         });
       setSession(id);
     } catch (e) {
@@ -156,6 +167,17 @@ function Conversation({token}: {token:string|null}) {
               {q}<ArrowUpRight className="mt-1 shrink-0 text-emerald-400" size={15}/>
             </button>)}
           </div>
+          {status.data?.documents && <div className="mt-6 border-t border-slate-800 pt-4">
+            <h3 className="font-semibold text-emerald-300">Explore official guidance</h3>
+            <p className="mt-1 mb-3 text-xs text-slate-400">Answers cite archived eNAM and government publications.</p>
+            <div className="grid gap-x-5 sm:grid-cols-2">
+              {guides.map(q => <button key={q} disabled={busy}
+                onClick={() => {setInput(q);setDraft(undefined);editor.current?.focus();}}
+                className="flex justify-between gap-3 border-b border-slate-800 py-3 text-left text-sm text-slate-200 hover:text-emerald-300">
+                {q}<ArrowUpRight size={15} className="mt-1 shrink-0 text-emerald-400"/>
+              </button>)}
+            </div>
+          </div>}
         </div>}
         {turns.map((turn,i) => <section key={i} className="mb-5 space-y-3">
           <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-emerald-900 px-4 py-3 text-sm leading-relaxed">{turn.query.message}</p>
@@ -164,7 +186,7 @@ function Conversation({token}: {token:string|null}) {
             {turn.error ? <div role="alert" className="text-amber-200">{turn.error}
               {i === turns.length-1 && <button className={secondary} disabled={!ready} onClick={() => submit(turn.query)}><RotateCcw size={13}/> Retry</button>}
             </div> : <>
-              <p className="whitespace-pre-wrap">{turn.text}</p>
+              <CitedAnswer text={turn.text} sources={turn.sources ?? []} language={turn.language ?? "en"}/>
               {turn.cards.map((c,j) => <Evidence key={j} card={c}/>)}
               {(!busy || i !== turns.length-1) && <CopyAnswer turn={turn}/>}
             </>}
@@ -181,7 +203,7 @@ function Conversation({token}: {token:string|null}) {
         {draft && <button className={secondary+" mb-1"} onClick={() => setDraft(undefined)}>{draft.label}<X size={14}/></button>}
         <div className="flex items-end gap-2 rounded-2xl border border-slate-700 bg-slate-900 p-2 focus-within:border-emerald-500">
           <textarea aria-label="Message AgriAI" rows={2} maxLength={2000} value={input} disabled={busy}
-            onChange={e => setInput(e.target.value)} placeholder="Ask about a crop, mandi or expense…"
+            onChange={e => setInput(e.target.value)} placeholder={status.data?.documents ? "Ask about markets, costs or official guidance…" : "Ask about a crop, mandi or expense…"}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void submit();} }}
             className="min-w-0 flex-1 resize-none bg-transparent p-2 text-sm outline-none"/>
           {busy ? <button aria-label="Stop generation" onClick={() => controller.current?.abort()} className="rounded-xl bg-slate-700 p-3"><Square size={16}/></button>

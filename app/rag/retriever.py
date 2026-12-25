@@ -2,12 +2,46 @@
 from functools import lru_cache
 from pathlib import Path
 import re
+from threading import Lock
+import unicodedata
 
 import numpy as np
 
 from .citations import cite
 from .schemas import Results
 from .vector_store import read_index
+
+_load_lock = Lock()
+
+# Concept vocabulary, independent of document IDs. Preserve the unexpanded E5
+# vector because adding translations can dilute a short cross-lingual question.
+TERMS = (
+    (r"व्यापारी|vyapari", "trader"),
+    (r"विक्रेता|बेचने वाले", "seller"),
+    (r"भुगतान|भुगतान विधि|bhugtan", "pay seller ePayments"),
+    (r"डिजिटल|ऑनलाइन", "electronic"),
+    (r"न्यूनतम समर्थन मूल्य|एमएसपी|समर्थन मूल्य", "MSP minimum support price"),
+    (r"राज्य|क्षेत्रीय|प्रदेश", "state regional"),
+    (r"अलग.अलग|अलग से", "separate specific"),
+    (r"भंडारण|भण्डारण|गोदाम|bhandaran", "storage godowns"),
+    (r"अनाज|खाद्यान्न", "foodgrains"),
+    (r"लकड़ी|लकड़ी|क्रेट", "wooden crates dunnage"),
+    (r"बाँस|बांस|चटाइ|चटाई", "bamboo mats dunnage"),
+    (r"नमी|सीलन", "moisture"),
+    (r"गुणवत्ता|परख|जांच|जाँच", "quality assaying"),
+    (r"पंजीकरण|पंजीयन|panjikaran", "registration register"),
+    (r"किसान|कृषक", "farmer"),
+    (r"मंडी|मण्डी", "mandi APMC"),
+    (r"ई[- ]?नाम", "eNAM"),
+    (r"बोली|नीलामी", "bidding auction"),
+    (r"चेहरे|पहचान", "face authentication"),
+)
+
+
+def expanded(query):
+    normal = unicodedata.normalize("NFC", query).casefold()
+    terms = [value for pattern, value in TERMS if re.search(pattern, normal)]
+    return query + " " + " ".join(terms) if terms else query
 
 
 def tokens(text):
@@ -51,7 +85,8 @@ class Retriever:
     def search(self, request):
         if outside_archive(request.query):
             return Results(status="insufficient_evidence", index_version=self.index.version, references=[])
-        lex = (self.matrix @ self.lexical.transform([request.query]).T).toarray().ravel()
+        extra = expanded(request.query) if request.method == "hybrid" else request.query
+        lex = (self.matrix @ self.lexical.transform([extra]).T).toarray().ravel()
         scores, threshold = lex, self.lexical_min
         if request.method != "lexical":
             if self.encoder is None:
@@ -59,9 +94,13 @@ class Retriever:
             query = "query: " + request.query
             if self.encoder.count(query) > self.encoder.limit:
                 raise OverflowError("Query exceeds embedding budget")
-            sem = self.index.vectors @ self.encoder.encode([query])[0]
+            variants = [query]
+            if extra != request.query and self.encoder.count("query: " + extra) <= self.encoder.limit:
+                variants.append("query: " + extra)
+            sem = (self.index.vectors @ self.encoder.encode(variants).T).max(axis=1)
             # Lexical support can lift a close semantic match. Scores are rankings, not probabilities.
-            scores = sem if request.method == "semantic" else sem + 0.32 * lex * (1 - sem)
+            weight = 0.65 if extra != request.query else 0.32
+            scores = sem if request.method == "semantic" else sem + weight * lex * (1 - sem)
             threshold = self.minimum
         hits, seen = [], []
         for i in np.argsort(-scores, kind="stable"):
@@ -93,5 +132,7 @@ def _cached(path, modified, model_dir, top_k, minimum, lexical_min):
 
 def configured(settings, method):
     path = Path(settings.RAG_INDEX_PATH).resolve()
-    return _cached(path, path.stat().st_mtime_ns, None if method == "lexical" else settings.RAG_MODEL_DIR,
-                   settings.RAG_TOP_K, settings.RAG_MIN_SCORE, settings.RAG_LEXICAL_MIN)
+    # lru_cache alone may initialize several encoders on concurrent cold requests.
+    with _load_lock:
+        return _cached(path, path.stat().st_mtime_ns, None if method == "lexical" else settings.RAG_MODEL_DIR,
+                       settings.RAG_TOP_K, settings.RAG_MIN_SCORE, settings.RAG_LEXICAL_MIN)

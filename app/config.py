@@ -111,6 +111,8 @@ class Settings(BaseSettings):
 
     AI_ENABLED: bool = False
     AI_ROUTING_MODE: Literal["native", "structured"] = "native"
+    AI_RAG_ENABLED: bool = False
+    AI_RAG_SYNTHESIS: bool = True
     RAG_MODEL_DIR: str = "data/rag/e5"
     RAG_INDEX_PATH: str = "data/rag/passages.sqlite3"
     RAG_CHUNK_TOKENS: int = Field(default=480, ge=32, le=512)

@@ -17,11 +17,20 @@ class Context:
     identity: dict[str, str] = field(default_factory=dict)
     history: list[str] = field(default_factory=list)
     inference_mode: str | None = None
+    # Public topic and evidence identifiers only. Never store source prose or user messages.
+    document_topic: str | None = None
+    document_role: str | None = None
+    document_refs: tuple[tuple[str, str, float], ...] = ()
+
+    def forget_documents(self):
+        self.document_topic = self.document_role = None
+        self.document_refs = ()
 
     def reset(self):
         self.selection = self.inference_mode = None
         self.identity.clear()
         self.history.clear()
+        self.forget_documents()
 
     def saved_arguments(self):
         """Only verified values. Never infer a blanket zero-cost confirmation."""

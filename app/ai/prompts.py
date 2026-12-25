@@ -46,6 +46,8 @@ def messages(ctx, text):
     # identity, date or horizon values into a new call. The server resolves them.
     context = dict(language=ctx.language, saved_market_fields=sorted(ctx.identity), previous=ctx.history,
                    inference_mode=ctx.inference_mode, selected=bool(selection))
+    if ctx.document_topic:
+        context.update(document_topic=ctx.document_topic, document_role=ctx.document_role)
     if selection:
         context["saved_fields"] = [
             k for k in ("origin", "horizon_days", "quantity_q", "now", "future", "storage_loss_pct", "storage_inr_per_q_month",

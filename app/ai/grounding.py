@@ -80,6 +80,18 @@ def tr(lang, en, hi, hinglish):
 
 
 COPY = {
+    "current_unverified": (
+        "These historical or undated sources cannot confirm current rules, amounts or personal status. Check the official portal.",
+        "पुराने या बिना तारीख वाले स्रोत आज के नियम, राशि या निजी स्थिति की पुष्टि नहीं करते। आधिकारिक पोर्टल पर जाँचें।",
+        "Purane ya bina date ke sources se current rules, amount ya personal status verify nahi hota. Official portal dekhein."),
+    "insufficient_evidence": (
+        "I couldn’t verify that from the reviewed agricultural documents.",
+        "उपलब्ध कृषि दस्तावेज़ों से इस बात की पुष्टि नहीं हुई।",
+        "Reviewed documents mein iski pushti nahi mili."),
+    "retrieval_unavailable": ("Document search is unavailable.", "दस्तावेज़ खोज उपलब्ध नहीं है।", "Document search abhi uplabdh nahi hai."),
+    "role": ("Are you registering as a farmer, trader or farmer producer organization (FPO)?",
+             "आप किसान, व्यापारी या किसान उत्पादक संगठन (FPO) के रूप में पंजीकरण कर रहे हैं?",
+             "Aap farmer, trader ya FPO ke liye register kar rahe hain?"),
     "app": ("Choose a crop and exact mandi on Markets. Use historical replay for a past forecast or Decisions to compare proceeds with your own costs.",
             "फसल और सटीक मंडी चुनें। पुराने अनुमान के लिए रिप्ले और अपने खर्चों के साथ तुलना के लिए बिक्री सिम्युलेटर खोलें।",
             "Crop aur exact mandi chunein. Purane forecast ke liye replay aur apne kharch ke saath comparison ke liye simulator kholein."),
@@ -157,6 +169,12 @@ def render(lang, content, results, *, clarification="market"):
     # Always include all evidence and failures, even if the provider omits a result.
     lines = []
     for result in results:
+        for i, claim in enumerate(result.claims, 1):
+            lines.append(f"{claim.statement} [{i}]")
+        if result.claims:
+            lines.append(tr(lang, "Historical or undated guidance. Confirm current details with the publisher.",
+                            "स्रोत पुराना है या उस पर तारीख नहीं है। मौजूदा जानकारी की पुष्टि प्रकाशक से करें।",
+                            "Source purana hai ya date nahi di gayi. Latest details publisher se verify karein."))
         c = result.card
         if c:
             lines.append(describe_result(lang, c))

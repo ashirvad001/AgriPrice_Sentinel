@@ -27,6 +27,44 @@ async function ask(page:Page, text?:string) {
   await page.getByLabel("Message AgriAI").press("Enter");
   await expect(page.getByRole("button",{name:"Clear conversation"})).toBeEnabled({timeout:20000});
 }
+test("structured chat uses real local documents and keeps mixed evidence separate", async ({page}) => {
+  test.skip(process.env.COPILOT_RAG_TEST !== "1", "Needs the reviewed local index and structured test adapter");
+  await page.setViewportSize({width:1280,height:960});
+  await page.goto("/dashboard/assistant");
+  await expect(page.getByText("Explore official guidance")).toBeVisible();
+  await page.getByRole("button",{name:"How can a farmer register on eNAM?"}).click();
+  await page.getByLabel("Send").click();
+  await expect(page.getByText(/Searching agricultural documents|Checking relevant sources/)).toBeVisible({timeout:15000});
+  await capture(page,"stream");
+  await expect(page.getByRole("button",{name:"Source 1"})).toBeVisible({timeout:20000});
+  await page.getByRole("button",{name:"Source 1"}).click();
+  await expect(page.locator("blockquote")).toContainText("Farmer");
+  await expect(page.getByRole("link",{name:"Open official source"})).toHaveAttribute("href","https://enam.gov.in/resources/registration-guideline");
+  await expect(page.getByText("Undated document")).toBeVisible();
+  await capture(page,"registration");
+  await ask(page,"Explain that in Hindi.");
+  await expect(page.getByText(/किसान के लिए पंजीकरण/)).toBeVisible();
+  await page.getByLabel("Clear conversation").click();
+  await ask(page,"Explain eNAM assaying and show the wheat price in Agra on 1 April 2025.");
+  await expect(page.getByTestId("card-price")).toContainText("₹2,450.00/q");
+  await page.getByRole("button",{name:"Source 1"}).click();
+  await expect(page.locator("blockquote")).toContainText("Quality Assaying lab");
+  await capture(page,"mixed");
+  await page.getByLabel("Clear conversation").click();
+  await page.setViewportSize({width:390,height:844});
+  await ask(page,"ई-नाम पर उपज की गुणवत्ता की जाँच कहाँ होती है?");
+  await page.getByRole("button",{name:"स्रोत 1"}).click();
+  await expect(page.getByRole("link",{name:"आधिकारिक स्रोत खोलें"})).toBeVisible();
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBeTruthy();
+  await capture(page,"mobile");
+  await page.getByLabel("Clear conversation").click();
+  await ask(page,"How was FIFO used in foodgrain storage?");
+  await expect(page.getByText(/Historical document · 2013-08-19/)).toBeVisible();
+  await ask(page,"What is the current MSP amount for wheat?");
+  await expect(page.getByText(/cannot confirm current rules/)).toBeVisible();
+  await expect(page.locator("details")).toHaveCount(1);
+  await capture(page,"freshness");
+});
 test("authenticated streaming history, forecast, language and clear", async ({page,context}) => {
   await context.grantPermissions(["clipboard-read","clipboard-write"]);
   await page.setViewportSize({width:1280,height:1000});
